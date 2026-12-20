@@ -1,16 +1,16 @@
 # Roadmap
 
-v0.3 is tested end to end against Linux (Ubuntu 26.04 / GNOME, including the login
-screen). The next version makes macOS, Windows, Android and iOS first-class
-targets. Every item below is a plan, not a claim: each lands with a hardware test on
+Linux (v0.3) and macOS (v0.4) are tested end to end with their own
+hardware-in-the-loop suites. Windows, Android and iOS are next. Every open item below
+is a plan, not a claim: each lands with a hardware test on
 the real OS before it is called supported.
 
-## v0.4: one board, five operating systems
+## One board, five operating systems
 
 | Target | Link | Pointer | Eyes (screenshots) | Known traps |
 |---|---|---|---|---|
 | Linux | USB | absolute | `grab_linux_kms.sh` (GPU, works at login) | done in v0.3 |
-| macOS | USB | absolute | `screencapture` over SSH (needs Screen Recording permission; not at the login window) | Keyboard Setup Assistant on first plug; "Allow accessory to connect?" on Apple Silicon |
+| macOS | USB | absolute (points) | hardware capture / camera; `screencapture` over SSH only with Screen Recording granted | **done in v0.4**: natural scrolling (`scroll_invert`), one wheel notch per report, Caps Lock hold, hot corners |
 | Windows | USB | absolute | a capture task in the user's session (SSH runs in session 0 and sees no desktop) | absolute range vs multi-monitor layout; UAC secure desktop (hardware HID still works) |
 | Android | USB OTG or BLE | touch digitizer (exact taps), absolute mouse as fallback | `adb exec-out screencap -p` over Wi-Fi adb | OTG power; BLE pairing |
 | iOS / iPadOS | USB-C or BLE | relative only, so home to a corner and then step | none from the device itself: camera, or Mac mirroring | pointer needs AssistiveTouch on iPhone; acceleration makes relative moves inexact |

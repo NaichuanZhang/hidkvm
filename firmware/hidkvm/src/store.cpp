@@ -12,6 +12,7 @@ void storeLoad(Settings& s) {
   s.screenW = p.getInt("sw", 1920);
   s.screenH = p.getInt("sh", 1080);
   s.open = p.getBool("open", false);
+  s.invertScroll = p.getBool("inv", false);
   p.end();
 }
 
@@ -42,6 +43,13 @@ void storeSaveOpen(bool open) {
   Preferences p;
   p.begin(NS, false);
   p.putBool("open", open);
+  p.end();
+}
+
+void storeSaveInvertScroll(bool on) {
+  Preferences p;
+  p.begin(NS, false);
+  p.putBool("inv", on);
   p.end();
 }
 

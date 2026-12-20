@@ -15,14 +15,17 @@ debug it, and the BOOT button is a physical kill switch.
                                   (this repo)         (sees a keyboard + mouse)
 ```
 
-Status: v1, USB only. Tested on a Waveshare ESP32-S3-Touch-AMOLED-1.43C against
-Ubuntu 26.04 (GNOME).
+Status: USB only. Tested on a Waveshare ESP32-S3-Touch-AMOLED-1.43C against
+Ubuntu 26.04 (GNOME, including the login screen) and macOS 27 (Apple silicon), each
+with its own hardware-in-the-loop suite. Windows, Android and iOS are next
+([ROADMAP.md](ROADMAP.md)).
 
 ## Features
 
 - **USB HID**: boot-protocol keyboard (BIOS-compatible), relative mouse with 5
   buttons and wheel, absolute pointer (0..32767, position-only) for pixel-exact moves.
-- **HTTP API** on port 80 with a bearer token; mDNS name `hidkvm.local`.
+- **HTTP API** on port 80 with a bearer token (or `auth off` for a trusted LAN);
+  mDNS name `hidkvm.local`.
 - **Steps**: up to 64 actions per request (`type`, `key`, `move`, `moverel`,
   `click`, `down`, `up`, `scroll`, `wait`, `release`), validated before anything
   is sent.
@@ -123,11 +126,12 @@ Steps:
 ```json
 {"op":"type","text":"hello\n"}
 {"op":"key","keys":"ctrl+shift+t"}
+{"op":"key","keys":"capslock","hold_ms":200}
 {"op":"move","x":960,"y":540}
 {"op":"click","x":960,"y":540,"button":"left","count":2}
 {"op":"down","button":"left"}  {"op":"up","button":"left"}
 {"op":"moverel","dx":-40,"dy":10}
-{"op":"scroll","dy":-3}
+{"op":"scroll","dy":-3}               (notches, -200..200; + shows what is above)
 {"op":"wait","ms":250}
 {"op":"release"}
 ```
@@ -138,6 +142,36 @@ add `"space":"hid"` to pass 0..32767 directly. Key names: letters, digits, `f1`-
 `pageup`, `pagedown`, `insert`, `capslock`, `printscreen`, `kp0`-`kp9`, ... and
 modifiers `ctrl`, `shift`, `alt`/`option`, `cmd`/`win`/`super`/`gui`, and
 `rctrl`, `rshift`, `ralt`/`altgr`, `rgui`/`rcmd`. Text is US-layout ASCII.
+
+`hold_ms` (1..10000) keeps a key combo down that long; it counts against the 30 s wait
+budget of a request. Caps Lock defaults to 120 ms, because macOS ignores shorter
+presses. Scroll sends one report per notch, 20 ms apart: macOS reads any wheel value
+as a single notch.
+
+`/api/config` also takes `"scroll_invert": true|false` (stored): flip the wheel so
+`+dy` keeps meaning "show what is above" on a Mac with natural scrolling.
+
+## Platform notes
+
+**macOS** (tested on macOS 27.3, M1 Mac mini):
+- Set the screen size in **points**, not pixels: a 4K display at 2x is 1920x1080. On
+  the Mac, `system_profiler SPDisplaysDataType` shows it as "UI Looks like".
+- Natural scrolling (the macOS default) inverts the wheel. Read it with
+  `defaults read -g com.apple.swipescrolldirection` and set `scroll_invert` to match.
+- `cmd` is Command, `alt` is Option. Absolute moves land on the exact point; relative
+  moves are accelerated by macOS, so use them only for direction.
+- Keep the pointer out of the screen corners: macOS hot corners fire there.
+- The Keyboard Setup Assistant can appear when an unknown keyboard is plugged in. Our
+  board was not asked about in testing (the dialog that did appear named another USB
+  device); if it does, either Quit it or click Continue and press the keys it asks for
+  through the board.
+- Eyes: `screencapture` over SSH fails ("could not create image from display")
+  without Screen Recording permission for SSH, and never works at the login window.
+  Use a hardware capture (HDMI grabber, NanoKVM) or a camera, or grant Screen
+  Recording to `/usr/libexec/sshd-keygen-wrapper` in System Settings once.
+
+**Linux**: screen size in pixels; `tools/grab_linux_kms.sh` captures the real display,
+including the login screen.
 
 Status codes: `400` invalid request (nothing was sent), `401` bad token, `403` browser
 request refused, `409` busy,
@@ -178,6 +212,10 @@ sudo tools/grab_linux_kms.sh /tmp/s.png && python3 tools/hidkvm.py show /tmp/s.p
   receives: every printable character, combos, absolute positions, clicks, drags,
   relative moves, scroll, validation, pause, log masking, LEDs, the screen dump,
   rate limiting and (`--flashmode`) the bootloader round trip.
+- `tools/hil_macos.py`: the same idea on a Mac, run on the Mac itself. It reads the
+  cursor from CoreGraphics and keys/buttons/wheel from a probe window
+  (`tools/macos_probe.py`) it opens in the GUI session, so it needs no Accessibility,
+  Input Monitoring or Screen Recording permission. Keep the probe window in front.
 
 ## Security
 
@@ -195,9 +233,10 @@ DNS rebinding. curl, the CLI and agents send neither and are unaffected.
 With `auth off`, every device on the network can drive the target. Use it only on a
 network where that is acceptable.
 
-## Limits (v1)
+## Limits
 
 - USB only (no Bluetooth yet).
+- Tested on Linux and macOS only.
 - In BIOS boot protocol only the keyboard is active (pointer reports are dropped).
   Not yet verified against real BIOS/UEFI firmware.
 - US keyboard layout only.

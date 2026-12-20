@@ -34,7 +34,8 @@ Guidance for AI agents (and humans) working on this repo, and for agents that
 make -C test                              # unit tests, any machine with g++
 ./scripts/build.sh                        # needs arduino-cli + esp32 core 3.x/4.x, see README
 python3 tools/flash.py build/hidkvm.ino.bin   # on the machine the board is plugged into
-sudo HIDKVM_HOST=... HIDKVM_TOKEN=... python3 tools/hil_test.py --flashmode
+sudo HIDKVM_HOST=... HIDKVM_TOKEN=... python3 tools/hil_test.py --flashmode   # Linux target
+HIDKVM_HOST=... /usr/bin/python3 tools/hil_macos.py                          # on a Mac target
 ```
 
 `hil_test.py` grabs the board's input devices exclusively, so keystrokes never
@@ -55,6 +56,11 @@ reach the desktop. Run it before every merge that changes firmware.
   `--after watchdog-reset`; an RTS reset lands back in the bootloader.
 - The web server does not parse query args for raw bodies, so `/api/target` takes
   its size in `X-Width`/`X-Height` headers.
+- macOS reads any wheel value as one notch, so scroll is one report per notch.
+- macOS ignores Caps Lock pressed for less than ~100 ms; it defaults to 120 ms.
+- In Tk, `<Tab>` is eaten by focus traversal before `bind_all` handlers run, so the
+  macOS probe binds it on the window. A missing key in a probe log can be the probe.
+- macOS hot corners: never park the pointer in a screen corner.
 - The kernel only reports an absolute axis that changed. Tests read the final
   `absinfo` value instead of counting events.
 
@@ -65,7 +71,7 @@ reach the desktop. Run it before every merge that changes firmware.
    board sees the same picture and your pointer crosshair. On Linux,
    `sudo tools/grab_linux_kms.sh` captures even the login screen.
 2. Prefer one `/api/cmd` call with `steps` over many calls (rate limit: 5/s).
-3. Coordinates are target-screen pixels; set the size once with
+3. Coordinates are target-screen pixels (points on a Mac); set the size once with
    `hidkvm.py screen --size WxH`. Multi-monitor: the absolute range spans the
    whole desktop bounding box.
 4. Text is US layout ASCII only. Use `key` for shortcuts (`cmd+space`, `ctrl+alt+t`).

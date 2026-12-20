@@ -101,6 +101,15 @@ bool parseStep(JsonVariantConst v, Ctx& c, Action& a, std::string& err) {
     const char* e = "";
     if (!k || !parseCombo(k, a.combo, &e)) { err = std::string("key: ") + (k ? e : "missing keys"); return false; }
     a.comboSrc = k;
+    // hold_ms: how long the keys stay down. macOS ignores a short Caps Lock press, and
+    // long-press menus need a real hold. Counted against the request's wait budget.
+    if (!o["hold_ms"].isNull()) {
+      int32_t h = 0;
+      if (!getInt(o["hold_ms"], 1, int32_t(MAX_WAIT_MS), h)) { err = "hold_ms must be 1..10000"; return false; }
+      a.ms = uint32_t(h);
+      c.waitTotal += a.ms;
+      if (c.waitTotal > MAX_WAIT_TOTAL_MS) { err = "total wait over 30000 ms"; return false; }
+    }
     return true;
   }
   if (!strcmp(op, "move")) {
@@ -131,7 +140,7 @@ bool parseStep(JsonVariantConst v, Ctx& c, Action& a, std::string& err) {
   }
   if (!strcmp(op, "scroll")) {
     a.op = Op::Scroll;
-    if (!getInt(o["dy"], -1000, 1000, a.dy) || a.dy == 0) { err = "scroll needs non-zero dy in -1000..1000"; return false; }
+    if (!getInt(o["dy"], -200, 200, a.dy) || a.dy == 0) { err = "scroll needs non-zero dy in -200..200"; return false; }
     return true;
   }
   if (!strcmp(op, "wait")) {
@@ -244,7 +253,7 @@ bool Executor::moveTo(const Action& a) {
 
 bool Executor::sendButtons() { return sink_.mouseRel(buttons_, 0, 0, 0); }
 
-bool Executor::pressCombo(const Combo& c) {
+bool Executor::pressCombo(const Combo& c, uint32_t holdMs) {
   if (c.mods) {
     if (!sink_.keyboard(c.mods, NOKEYS)) return false;
     if (!sleep(10)) return false;
@@ -252,7 +261,12 @@ bool Executor::pressCombo(const Combo& c) {
   uint8_t keys[6] = {0};
   for (uint8_t i = 0; i < c.nkeys; i++) keys[i] = c.keys[i];
   if (!sink_.keyboard(c.mods, keys)) return false;
-  if (!sleep(t_.comboHoldMs)) return false;
+  if (!holdMs) {
+    holdMs = t_.comboHoldMs;
+    // macOS ignores a Caps Lock press shorter than ~100 ms (accidental-press guard).
+    for (uint8_t i = 0; i < c.nkeys; i++) if (c.keys[i] == 0x39 && holdMs < t_.capsHoldMs) holdMs = t_.capsHoldMs;
+  }
+  if (!sleep(holdMs)) return false;
   if (c.mods) {
     if (!sink_.keyboard(c.mods, NOKEYS)) return false;
     if (!sleep(10)) return false;
@@ -281,7 +295,7 @@ bool Executor::step(const Action& a, std::string& err) {
     case Op::Text:
       return typeText(a.text, err);
     case Op::Key:
-      if (!pressCombo(a.combo)) { err = sink_.cancelled() ? "paused" : NR; return false; }
+      if (!pressCombo(a.combo, a.ms)) { err = sink_.cancelled() ? "paused" : NR; return false; }
       return true;
     case Op::Move:
       if (!moveTo(a)) { err = NR; return false; }
@@ -320,12 +334,12 @@ bool Executor::step(const Action& a, std::string& err) {
       if (!sendButtons()) { err = NR; return false; }
       return true;
     case Op::Scroll: {
-      int32_t dy = a.dy;
-      while (dy) {
-        int8_t c = int8_t(dy > 127 ? 127 : dy < -127 ? -127 : dy);
-        if (!sink_.mouseRel(buttons_, 0, 0, c)) { err = NR; return false; }
-        dy -= c;
-        if (dy && !sleep(10)) { err = "paused"; return false; }
+      // One notch per report: macOS reads any wheel value as a single notch, so a
+      // report of -3 would scroll once there. Linux and Windows count them the same.
+      int8_t notch = int8_t((a.dy > 0) != host_.invertScroll ? 1 : -1);
+      for (int32_t n = a.dy > 0 ? a.dy : -a.dy; n > 0; n--) {
+        if (!sink_.mouseRel(buttons_, 0, 0, notch)) { err = NR; return false; }
+        if (n > 1 && !sleep(t_.scrollGapMs)) { err = "paused"; return false; }
       }
       return true;
     }

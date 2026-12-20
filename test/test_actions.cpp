@@ -326,12 +326,13 @@ TEST(act_scroll) {
   CHECK(one("{\"op\":\"scroll\",\"dy\":-3}", a));
   CHECK(a.op == Op::Scroll);
   CHECK_EQ(a.dy, int32_t(-3));
-  CHECK(one("{\"op\":\"scroll\",\"dy\":1000}", a));
-  CHECK(one("{\"op\":\"scroll\",\"dy\":-1000}", a));
+  CHECK(one("{\"op\":\"scroll\",\"dy\":200}", a));
+  CHECK(one("{\"op\":\"scroll\",\"dy\":-200}", a));
   CHECK(fails("{\"op\":\"scroll\",\"dy\":0}"));
   CHECK(fails("{\"op\":\"scroll\"}"));
   CHECK(fails("{\"op\":\"scroll\",\"dx\":3}"));
-  CHECK(fails("{\"op\":\"scroll\",\"dy\":1001}"));
+  CHECK(fails("{\"op\":\"scroll\",\"dy\":201}"));
+  CHECK(fails("{\"op\":\"scroll\",\"dy\":-201}"));
   CHECK(fails("{\"op\":\"scroll\",\"dy\":1.5}"));
   CHECK(fails("{\"op\":\"scroll\",\"dy\":\"2\"}"));
 }
@@ -460,4 +461,17 @@ TEST(act_summarize_readable) {
       CHECK(s.find(p) != std::string::npos);
     }
   }
+}
+
+TEST(act_key_hold_ms) {
+  Action a;
+  CHECK(one("{\"op\":\"key\",\"keys\":\"capslock\",\"hold_ms\":200}", a));
+  CHECK_EQ(a.ms, uint32_t(200));
+  CHECK(one("{\"op\":\"key\",\"keys\":\"a\"}", a));
+  CHECK_EQ(a.ms, uint32_t(0));
+  CHECK(fails("{\"op\":\"key\",\"keys\":\"a\",\"hold_ms\":0}"));
+  CHECK(fails("{\"op\":\"key\",\"keys\":\"a\",\"hold_ms\":10001}"));
+  CHECK(fails("{\"op\":\"key\",\"keys\":\"a\",\"hold_ms\":\"200\"}"));
+  // holds count against the 30 s budget
+  CHECK(fails("{\"steps\":[{\"op\":\"key\",\"keys\":\"a\",\"hold_ms\":10000},{\"op\":\"wait\",\"ms\":10000},{\"op\":\"key\",\"keys\":\"a\",\"hold_ms\":10000},{\"op\":\"wait\",\"ms\":1}]}"));
 }

@@ -29,17 +29,17 @@ struct Action {
   int32_t dx = 0, dy = 0; // MoveRel, Scroll
   uint8_t button = BTN_LEFT;
   uint8_t count = 1;      // Click: 1..3
-  uint32_t ms = 0;        // Wait
+  uint32_t ms = 0;        // Wait; Key: hold time (0 = default)
 };
 
 struct Screen { int32_t w = 1920, h = 1080; };
 
 // Accepts {"steps":[step,...]} or a single step object. Step examples:
-//   {"op":"type","text":"hello\n"}       {"op":"key","keys":"ctrl+shift+t"}
+//   {"op":"type","text":"hello\n"}       {"op":"key","keys":"ctrl+shift+t"}  (+ "hold_ms":200)
 //   {"op":"move","x":100,"y":200}        {"op":"moverel","dx":-40,"dy":10}
 //   {"op":"click","x":100,"y":200,"button":"left","count":2}
 //   {"op":"down","button":"left"}        {"op":"up","button":"left"}
-//   {"op":"scroll","dy":-3}  (+ = up)    {"op":"wait","ms":250}
+//   {"op":"scroll","dy":-3}  (+ = up, notches, -200..200)    {"op":"wait","ms":250}
 //   {"op":"release"}
 // Add "space":"hid" to a step to pass x/y in 0..32767 instead of pixels.
 bool parseRequest(const char* json, size_t len, const Screen& screen,
@@ -71,6 +71,15 @@ struct Timing {
   uint32_t comboHoldMs = 40;
   uint32_t clickHoldMs = 30;
   uint32_t clickGapMs = 60;  // between clicks of a double click
+  uint32_t scrollGapMs = 20; // between wheel notches
+  uint32_t capsHoldMs = 120; // default hold for Caps Lock (macOS needs >= 100)
+};
+
+// How the target treats input, where operating systems differ.
+struct Host {
+  // Flip the wheel, so +dy always means "show what is above". macOS with natural
+  // scrolling (its default) inverts the wheel; Linux and Windows do not.
+  bool invertScroll = false;
 };
 
 struct RunResult {
@@ -81,7 +90,8 @@ struct RunResult {
 
 class Executor {
  public:
-  Executor(HidSink& sink, Screen screen, Timing t = Timing()) : sink_(sink), screen_(screen), t_(t) {}
+  Executor(HidSink& sink, Screen screen, Timing t = Timing(), Host h = Host())
+      : sink_(sink), screen_(screen), t_(t), host_(h) {}
   RunResult run(const std::vector<Action>& actions);
   // Always leaves no key or button held.
   void releaseAll();
@@ -92,7 +102,7 @@ class Executor {
  private:
   bool step(const Action& a, std::string& err);
   bool typeText(const std::string& s, std::string& err);
-  bool pressCombo(const Combo& c);
+  bool pressCombo(const Combo& c, uint32_t holdMs = 0);
   bool moveTo(const Action& a);
   bool sendButtons();
   bool sleep(uint32_t ms);
@@ -101,6 +111,7 @@ class Executor {
   HidSink& sink_;
   Screen screen_;
   Timing t_;
+  Host host_;
   uint8_t buttons_ = 0;
   bool hasAbs_ = false;
   uint16_t ax_ = 0, ay_ = 0;

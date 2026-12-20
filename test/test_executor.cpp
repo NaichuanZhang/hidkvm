@@ -296,20 +296,38 @@ TEST(exec_moverel_forgets_abs) {
   CHECK_EQ(s.r.back().buttons, uint8_t(0));
 }
 
-TEST(exec_scroll_chunks) {
+TEST(exec_scroll_one_notch_per_report) {
   FakeSink s; Executor ex(s, Screen());
   CHECK(ex.run(P("{\"op\":\"scroll\",\"dy\":-3}")).ok);
-  CHECK_EQ(s.r.size(), size_t(1));
-  CHECK(s.r[0].type == R::Rel);
-  CHECK_EQ(s.r[0].wheel, int8_t(-3));
-  CHECK_EQ(s.r[0].dx, int8_t(0)); CHECK_EQ(s.r[0].dy, int8_t(0));
+  CHECK_EQ(s.r.size(), size_t(3));
+  for (auto& x : s.r) {
+    CHECK(x.type == R::Rel); CHECK_EQ(x.wheel, int8_t(-1));
+    CHECK_EQ(x.dx, int8_t(0)); CHECK_EQ(x.dy, int8_t(0));
+  }
 
   FakeSink s2; Executor ex2(s2, Screen());
-  CHECK(ex2.run(P("{\"op\":\"scroll\",\"dy\":300}")).ok);
+  CHECK(ex2.run(P("{\"op\":\"scroll\",\"dy\":200}")).ok);
   int sum = 0;
-  for (auto& x : s2.r) { CHECK(x.type == R::Rel); CHECK(x.wheel > 0 && x.wheel <= 127); sum += x.wheel; CHECK_EQ(x.dx, int8_t(0)); }
-  CHECK_EQ(sum, 300);
-  CHECK_EQ(s2.r.size(), size_t(3));
+  for (auto& x : s2.r) { CHECK_EQ(x.wheel, int8_t(1)); sum += x.wheel; }
+  CHECK_EQ(sum, 200);
+}
+
+TEST(exec_scroll_gap_between_notches) {
+  FakeSink s; Timing t; t.scrollGapMs = 33;
+  Executor ex(s, Screen(), t);
+  CHECK(ex.run(P("{\"op\":\"scroll\",\"dy\":4}")).ok);
+  CHECK_EQ(s.now, uint32_t(3 * 33));  // between notches, not after the last
+}
+
+TEST(exec_scroll_invert) {
+  FakeSink s; Host h; h.invertScroll = true;
+  Executor ex(s, Screen(), Timing(), h);
+  CHECK(ex.run(P("{\"op\":\"scroll\",\"dy\":2}")).ok);
+  CHECK_EQ(s.r.size(), size_t(2));
+  for (auto& x : s.r) CHECK_EQ(x.wheel, int8_t(-1));
+  FakeSink s2; Executor ex2(s2, Screen(), Timing(), h);
+  CHECK(ex2.run(P("{\"op\":\"scroll\",\"dy\":-1}")).ok);
+  CHECK_EQ(s2.r[0].wheel, int8_t(1));
 }
 
 TEST(exec_drag_across_runs) {
@@ -518,9 +536,32 @@ TEST(exec_failure_releases_everything) {
 TEST(exec_scroll_and_moverel_keep_held_buttons) {
   // Rel reports own the button state, so every Rel report during a drag must carry it.
   FakeSink s; Executor ex(s, Screen());
-  CHECK(ex.run(P("{\"steps\":[{\"op\":\"down\",\"x\":10,\"y\":10,\"space\":\"hid\"},{\"op\":\"scroll\",\"dy\":200},{\"op\":\"moverel\",\"dx\":-300}]}")).ok);
+  CHECK(ex.run(P("{\"steps\":[{\"op\":\"down\",\"x\":10,\"y\":10,\"space\":\"hid\"},{\"op\":\"scroll\",\"dy\":2},{\"op\":\"moverel\",\"dx\":-300}]}")).ok);
   size_t rel = 0;
   for (auto& x : s.r) if (x.type == R::Rel) { rel++; CHECK_EQ(x.buttons, uint8_t(BTN_LEFT)); }
-  CHECK_EQ(rel, size_t(1 + 2 + 3));  // press + 2 wheel chunks + 3 motion chunks
+  CHECK_EQ(rel, size_t(1 + 2 + 3));  // press + 2 wheel notches + 3 motion chunks
   CHECK(!ex.hasAbs());
+}
+
+TEST(exec_key_hold_ms) {
+  FakeSink s; Executor ex(s, Screen());
+  CHECK(ex.run(P("{\"op\":\"key\",\"keys\":\"capslock\",\"hold_ms\":250}")).ok);
+  auto kb = s.of(R::Kbd);
+  CHECK_EQ(kb.size(), size_t(2));             // down, up
+  CHECK_EQ(kb[1].at - kb[0].at, uint32_t(250));
+  FakeSink s2; Executor ex2(s2, Screen());
+  CHECK(ex2.run(P("{\"op\":\"key\",\"keys\":\"a\"}")).ok);
+  auto kb2 = s2.of(R::Kbd);
+  CHECK_EQ(kb2[1].at - kb2[0].at, uint32_t(Timing().comboHoldMs));
+}
+
+TEST(exec_capslock_default_hold) {
+  FakeSink s; Executor ex(s, Screen());
+  CHECK(ex.run(P("{\"op\":\"key\",\"keys\":\"capslock\"}")).ok);
+  auto kb = s.of(R::Kbd);
+  CHECK_EQ(kb[1].at - kb[0].at, uint32_t(Timing().capsHoldMs));
+  FakeSink s2; Executor ex2(s2, Screen());   // an explicit hold still wins
+  CHECK(ex2.run(P("{\"op\":\"key\",\"keys\":\"capslock\",\"hold_ms\":30}")).ok);
+  auto kb2 = s2.of(R::Kbd);
+  CHECK_EQ(kb2[1].at - kb2[0].at, uint32_t(30));
 }

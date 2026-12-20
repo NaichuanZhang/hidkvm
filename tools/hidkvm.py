@@ -67,7 +67,7 @@ def main():
     for name in ("status", "pause", "resume", "log", "flashmode", "reboot"):
         sub.add_parser(name)
     p = sub.add_parser("type"); p.add_argument("text")
-    p = sub.add_parser("key"); p.add_argument("keys")
+    p = sub.add_parser("key"); p.add_argument("keys"); p.add_argument("--hold", type=int, metavar="MS", help="hold the keys down this long")
     p = sub.add_parser("click"); p.add_argument("x", type=int, nargs="?"); p.add_argument("y", type=int, nargs="?")
     p.add_argument("--right", action="store_true"); p.add_argument("--middle", action="store_true")
     p.add_argument("--double", action="store_true")
@@ -119,7 +119,7 @@ def main():
         if a.cmd == "type":
             step = {"op": "type", "text": a.text}
         elif a.cmd == "key":
-            step = {"op": "key", "keys": a.keys}
+            step = {"op": "key", "keys": a.keys, **({"hold_ms": a.hold} if a.hold else {})}
         elif a.cmd == "click":
             step = {"op": "click", "button": "right" if a.right else "middle" if a.middle else "left",
                     "count": 2 if a.double else 1}

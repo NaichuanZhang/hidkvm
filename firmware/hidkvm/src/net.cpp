@@ -102,6 +102,7 @@ void handleStatus() {
   p["y"] = g.absY;
   p["screen_w"] = g.screen.w;
   p["screen_h"] = g.screen.h;
+  p["scroll_invert"] = gSettings.invertScroll;
   JsonObject s = d["system"].to<JsonObject>();
   s["reset_reason"] = g.resetReason;
   s["free_heap"] = ESP.getFreeHeap();
@@ -174,10 +175,17 @@ void handleConfig() {
     gSettings.screenH = h;
     netApplyScreen();
   }
+  if (!in["scroll_invert"].isNull()) {
+    if (!in["scroll_invert"].is<bool>()) { sendErr(400, "scroll_invert must be true or false"); return; }
+    gSettings.invertScroll = in["scroll_invert"].as<bool>();
+    storeSaveInvertScroll(gSettings.invertScroll);
+    netApplyScreen();
+  }
   JsonDocument d;
   d["ok"] = true;
   d["screen_w"] = g.screen.w;
   d["screen_h"] = g.screen.h;
+  d["scroll_invert"] = gSettings.invertScroll;
   sendJson(200, d);
 }
 
@@ -328,7 +336,9 @@ void netApplyScreen() {
   g.screen.w = gSettings.screenW;
   g.screen.h = gSettings.screenH;
   delete exec;
-  exec = new hk::Executor(sink, g.screen);
+  hk::Host host;
+  host.invertScroll = gSettings.invertScroll;
+  exec = new hk::Executor(sink, g.screen, hk::Timing(), host);
 }
 
 void netInit() {
