@@ -1,6 +1,7 @@
 # Host unit tests for firmware/hidkvm/src/core (no hardware needed).
 CXX ?= g++
-CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
+# -Wno-maybe-uninitialized: newer GCC + ASan reports a false positive inside ArduinoJson once it is inlined.
+CXXFLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Werror -Wno-maybe-uninitialized -fsanitize=address,undefined
 CORE := ../firmware/hidkvm/src/core
 AJ_VERSION := 7.4.3
 SRCS := $(wildcard test_*.cpp) $(CORE)/keys.cpp $(CORE)/actions.cpp
