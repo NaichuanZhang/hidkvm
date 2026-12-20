@@ -1,0 +1,17 @@
+// Settings in NVS. Secrets (Wi-Fi password, API token) live only here, never in
+// the firmware image or the repo; set them over the USB serial console.
+#pragma once
+#include <Arduino.h>
+
+struct Settings {
+  String ssid, psk, token;
+  int32_t screenW = 1920, screenH = 1080;
+};
+
+extern Settings gSettings;
+
+void storeLoad(Settings& s);
+void storeSaveWifi(const String& ssid, const String& psk);
+void storeSaveToken(const String& token);
+void storeSaveScreen(int32_t w, int32_t h);
+void storeErase();

@@ -1,0 +1,330 @@
+#include "net.h"
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include <ArduinoJson.h>
+#include <esp_random.h>
+#include "../config.h"
+#include "state.h"
+#include "store.h"
+#include "ui.h"
+#include "usb_hid.h"
+
+namespace {
+
+WebServer server(HTTP_PORT);
+UsbSink sink;
+hk::Executor* exec = nullptr;
+hk::RateLimit cmdLimit(5.0f, 15.0f);    // requests per second, burst (one request can hold 64 steps)
+hk::RateLimit authLimit(0.2f, 5.0f);    // failed logins: 5, then one per 5 s
+uint32_t staStartMs = 0;
+bool mdnsUp = false;
+bool flashPending = false, rebootPending = false;
+
+void clientIp(char* out, size_t cap) {
+  hk::copyStr(out, cap, server.client().remoteIP().toString().c_str());
+}
+
+void sendJson(int code, const JsonDocument& doc) {
+  String s;
+  serializeJson(doc, s);
+  server.send(code, "application/json", s);
+}
+
+void sendErr(int code, const char* msg) {
+  JsonDocument d;
+  d["ok"] = false;
+  d["error"] = msg;
+  sendJson(code, d);
+}
+
+// Every /api route goes through here: token must be provisioned and match.
+bool authed() {
+  g.requests++;
+  if (!g.tokenSet) { sendErr(503, "no API token set; provision one over USB serial"); return false; }
+  const char* tok = hk::bearer(server.header("Authorization").c_str());
+  if (!hk::tokenEquals(gSettings.token.c_str(), tok)) {
+    g.authFails++;
+    if (!authLimit.allow(millis())) { g.rateLimited++; sendErr(429, "too many failed attempts"); return false; }
+    sendErr(401, "bad or missing token");
+    return false;
+  }
+  return true;
+}
+
+void handleRoot() {
+  server.send(200, "text/plain", "hidkvm " FW_VERSION "\nAPI: /api/status, /api/cmd (Bearer token required)\n");
+}
+
+void handleStatus() {
+  if (!authed()) return;
+  JsonDocument d;
+  d["ok"] = true;
+  d["version"] = FW_VERSION;
+  d["uptime_ms"] = millis();
+  d["paused"] = (bool)g.paused;
+  d["busy"] = (bool)g.busy;
+  JsonObject u = d["usb"].to<JsonObject>();
+  u["mounted"] = (bool)g.usbMounted;
+  u["suspended"] = (bool)g.usbSuspended;
+  u["protocol"] = g.hidProtocol == 0 ? "boot" : "report";
+  u["leds"] = g.leds;
+  u["caps_lock"] = (g.leds & 0x02) != 0;
+  u["num_lock"] = (g.leds & 0x01) != 0;
+  u["kb_reports"] = g.kbReports;
+  u["mouse_reports"] = g.mouseReports;
+  u["dropped_in_boot"] = g.droppedBoot;
+  u["errors"] = g.usbErrors;
+  JsonObject n = d["net"].to<JsonObject>();
+  n["ssid"] = g.ssid;
+  n["ip"] = g.ip;
+  n["mac"] = g.mac;
+  n["rssi"] = g.rssi;
+  n["ap_mode"] = (bool)g.apMode;
+  n["requests"] = g.requests;
+  n["auth_fails"] = g.authFails;
+  n["rate_limited"] = g.rateLimited;
+  JsonObject p = d["pointer"].to<JsonObject>();
+  p["known"] = (bool)g.hasAbs;
+  p["x"] = g.absX;
+  p["y"] = g.absY;
+  p["screen_w"] = g.screen.w;
+  p["screen_h"] = g.screen.h;
+  JsonObject s = d["system"].to<JsonObject>();
+  s["reset_reason"] = g.resetReason;
+  s["free_heap"] = ESP.getFreeHeap();
+  s["free_psram"] = ESP.getFreePsram();
+  s["temp_c"] = temperatureRead();
+  s["display"] = g.displayOk;
+  s["touch"] = g.touchOk;
+  s["last_error"] = g.lastError;
+  sendJson(200, d);
+}
+
+void handleCmd() {
+  if (!authed()) return;
+  if (!cmdLimit.allow(millis())) { g.rateLimited++; sendErr(429, "rate limited"); return; }
+  String body = server.arg("plain");
+  char src[16];
+  clientIp(src, sizeof src);
+  String reply;
+  int code = runCommand(body.c_str(), body.length(), src, reply);
+  server.send(code, "application/json", reply);
+}
+
+void handleLog() {
+  if (!authed()) return;
+  JsonDocument d;
+  d["ok"] = true;
+  d["total"] = gLog.total();
+  JsonArray a = d["entries"].to<JsonArray>();
+  xSemaphoreTake(gLock, portMAX_DELAY);
+  for (size_t i = 0; i < gLog.size(); i++) {
+    const hk::LogEntry& e = gLog.at(i);
+    JsonObject o = a.add<JsonObject>();
+    o["at_ms"] = e.atMs;
+    o["source"] = e.source;
+    o["what"] = e.what;
+    o["ok"] = e.ok;
+    o["dur_ms"] = e.durMs;
+  }
+  xSemaphoreGive(gLock);
+  sendJson(200, d);
+}
+
+void handlePause(bool on) {
+  if (!authed()) return;
+  g.paused = on;
+  if (on && exec) exec->releaseAll();
+  char src[16];
+  clientIp(src, sizeof src);
+  logAction(src, on ? "pause" : "resume", true, 0);
+  JsonDocument d;
+  d["ok"] = true;
+  d["paused"] = on;
+  sendJson(200, d);
+}
+
+void handleConfig() {
+  if (!authed()) return;
+  JsonDocument in;
+  if (deserializeJson(in, server.arg("plain"))) { sendErr(400, "invalid JSON"); return; }
+  if (!in["screen_w"].isNull() || !in["screen_h"].isNull()) {
+    long w = in["screen_w"] | 0L, h = in["screen_h"] | 0L;
+    if (w < 64 || w > 16384 || h < 64 || h > 16384) { sendErr(400, "screen_w/screen_h must be 64..16384"); return; }
+    storeSaveScreen(w, h);
+    gSettings.screenW = w;
+    gSettings.screenH = h;
+    netApplyScreen();
+  }
+  JsonDocument d;
+  d["ok"] = true;
+  d["screen_w"] = g.screen.w;
+  d["screen_h"] = g.screen.h;
+  sendJson(200, d);
+}
+
+void handleFlashMode() {
+  if (!authed()) return;
+  logAction("api", "flashmode", true, 0);
+  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":\"bootloader\"}");
+  flashPending = true;
+}
+
+void handleReboot() {
+  if (!authed()) return;
+  server.send(200, "application/json", "{\"ok\":true,\"rebooting\":\"app\"}");
+  rebootPending = true;
+}
+
+// The UI canvas as a 16-bit BMP (RGB565), so the screen can be checked remotely.
+void handleScreen() {
+  if (!authed()) return;
+  const uint16_t* fb = uiFramebuffer();
+  if (!fb) { sendErr(503, "display not running"); return; }
+  const uint32_t w = LCD_W, h = LCD_H, row = w * 2, img = row * h, off = 14 + 40 + 12;
+  uint8_t hdr[off];
+  memset(hdr, 0, sizeof hdr);
+  auto u16 = [&](int i, uint16_t v) { hdr[i] = v & 0xFF; hdr[i + 1] = v >> 8; };
+  auto u32 = [&](int i, uint32_t v) { for (int k = 0; k < 4; k++) hdr[i + k] = (v >> (8 * k)) & 0xFF; };
+  hdr[0] = 'B'; hdr[1] = 'M';
+  u32(2, off + img); u32(10, off);
+  u32(14, 40); u32(18, w); u32(22, h); u16(26, 1); u16(28, 16); u32(30, 3); u32(34, img);
+  u32(54, 0xF800); u32(58, 0x07E0); u32(62, 0x001F);
+  g.uiFrozen = true;
+  delay(30);  // let a redraw in progress finish
+  server.setContentLength(off + img);
+  server.send(200, "image/bmp", "");
+  server.sendContent((const char*)hdr, off);
+  static uint8_t buf[LCD_W * 2 * 16];
+  for (int32_t y = int32_t(h) - 1; y >= 0;) {
+    int n = 0;
+    while (n < 16 && y >= 0) { memcpy(buf + n * row, fb + y * w, row); n++; y--; }
+    server.sendContent((const char*)buf, n * row);
+  }
+  g.uiFrozen = false;
+}
+
+void startAp() {
+  if (g.apMode) return;
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  snprintf(g.apSsid, sizeof g.apSsid, "hidkvm-%02X%02X", mac[4], mac[5]);
+  const char* alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  for (int i = 0; i < 10; i++) g.apPass[i] = alphabet[esp_random() % 31];
+  g.apPass[10] = 0;
+  WiFi.mode(gSettings.ssid.length() ? WIFI_AP_STA : WIFI_AP);
+  WiFi.softAP(g.apSsid, g.apPass);
+  g.apMode = true;
+  Serial.printf("[net] setup access point %s up at %s (password on screen)\n", g.apSsid, WiFi.softAPIP().toString().c_str());
+}
+
+}  // namespace
+
+int runCommand(const char* json, size_t len, const char* source, String& reply) {
+  JsonDocument d;
+  if (g.paused) {
+    d["ok"] = false; d["error"] = "paused (BOOT button or /api/pause)";
+    serializeJson(d, reply);
+    logAction(source, "rejected: paused", false, 0);
+    return 423;
+  }
+  if (g.busy) {
+    d["ok"] = false; d["error"] = "busy";
+    serializeJson(d, reply);
+    return 409;
+  }
+  std::vector<hk::Action> actions;
+  std::string err;
+  if (!hk::parseRequest(json, len, g.screen, actions, err)) {
+    d["ok"] = false; d["error"] = err.c_str();
+    serializeJson(d, reply);
+    logAction(source, "rejected: bad request", false, 0);
+    return 400;
+  }
+  std::string what = hk::summarize(actions[0]);
+  if (actions.size() > 1) what += " +" + std::to_string(actions.size() - 1);
+  g.busy = true;
+  hk::copyStr(g.busyWhat, sizeof g.busyWhat, what.c_str());
+  uint32_t t0 = millis();
+  hk::RunResult r = exec->run(actions);
+  uint32_t dur = millis() - t0;
+  g.busy = false;
+  g.lastDurMs = dur;
+  g.lastReqAtMs = millis();
+  hk::copyStr(g.lastClient, sizeof g.lastClient, source);
+  logAction(source, what.c_str(), r.ok, dur);
+  d["ok"] = r.ok;
+  d["done"] = r.done;
+  d["steps"] = actions.size();
+  d["ms"] = dur;
+  if (!r.ok) { d["error"] = r.err.c_str(); setError(r.err.c_str()); }
+  serializeJson(d, reply);
+  return r.ok ? 200 : (r.err.find("paused") != std::string::npos ? 423 : 503);
+}
+
+void netApplyScreen() {
+  g.screen.w = gSettings.screenW;
+  g.screen.h = gSettings.screenH;
+  delete exec;
+  exec = new hk::Executor(sink, g.screen);
+}
+
+void netInit() {
+  netApplyScreen();
+  WiFi.persistent(false);
+  WiFi.setHostname(MDNS_NAME);
+  hk::copyStr(g.mac, sizeof g.mac, WiFi.macAddress().c_str());
+  if (gSettings.ssid.length()) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(gSettings.ssid.c_str(), gSettings.psk.c_str());
+    hk::copyStr(g.ssid, sizeof g.ssid, gSettings.ssid.c_str());
+    Serial.printf("[net] joining %s\n", g.ssid);
+  } else {
+    startAp();
+  }
+  staStartMs = millis();
+
+  const char* hdrs[] = {"Authorization"};
+  server.collectHeaders(hdrs, 1);
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/cmd", HTTP_POST, handleCmd);
+  server.on("/api/log", HTTP_GET, handleLog);
+  server.on("/api/pause", HTTP_POST, [] { handlePause(true); });
+  server.on("/api/resume", HTTP_POST, [] { handlePause(false); });
+  server.on("/api/config", HTTP_POST, handleConfig);
+  server.on("/api/flashmode", HTTP_POST, handleFlashMode);
+  server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/screen.bmp", HTTP_GET, handleScreen);
+  server.onNotFound([] { sendErr(404, "not found"); });
+  server.begin();
+}
+
+void netLoop() {
+  server.handleClient();
+
+  bool up = WiFi.status() == WL_CONNECTED;
+  if (up != g.wifiUp) {
+    g.wifiUp = up;
+    if (up) {
+      hk::copyStr(g.ip, sizeof g.ip, WiFi.localIP().toString().c_str());
+      Serial.printf("[net] connected, ip %s\n", g.ip);
+      if (!mdnsUp && MDNS.begin(MDNS_NAME)) { MDNS.addService("http", "tcp", HTTP_PORT); mdnsUp = true; }
+    } else {
+      hk::copyStr(g.ip, sizeof g.ip, g.apMode ? WiFi.softAPIP().toString().c_str() : "0.0.0.0");
+      Serial.println("[net] disconnected");
+    }
+  }
+  if (up) g.rssi = WiFi.RSSI();
+  if (!up && !g.apMode && millis() - staStartMs > WIFI_AP_FALLBACK_MS) {
+    startAp();
+    if (!g.wifiUp) hk::copyStr(g.ip, sizeof g.ip, WiFi.softAPIP().toString().c_str());
+  }
+
+  if (g.releaseReq && !g.busy) { g.releaseReq = false; if (exec) exec->releaseAll(); }
+
+  if (flashPending) { flashPending = false; delay(100); rebootToBootloader(); }
+  if (rebootPending) { rebootPending = false; delay(200); ESP.restart(); }
+}

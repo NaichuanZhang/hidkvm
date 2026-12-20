@@ -1,0 +1,65 @@
+Shortest distance is a straight line.
+
+# AGENTS.md
+
+Guidance for AI agents (and humans) working on this repo, and for agents that
+*use* a hidkvm board to drive a computer.
+
+## Principles
+
+- Do the direct thing. Fewest moving parts, fewest layers, fewest files touched.
+- No speculative features. v1 is USB only; Bluetooth, OTA and multi-board are later.
+- Every behaviour change comes with a test: host unit test for `src/core`, and a
+  case in `tools/hil_test.py` when it touches real USB.
+- Secrets (Wi-Fi password, API token) never go into source, build flags, logs or
+  the screen. They are set over USB serial and live only in the board's NVS.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `firmware/hidkvm/hidkvm.ino` | entry point: globals, `setup()`, `loop()` |
+| `firmware/hidkvm/config.h` | board pins and constants (Waveshare ESP32-S3-Touch-AMOLED-1.43C) |
+| `firmware/hidkvm/src/core/` | pure C++, no Arduino: key tables, JSON command parsing, executor, utils |
+| `firmware/hidkvm/src/usb_hid.*` | TinyUSB HID devices (boot keyboard, relative mouse, absolute pointer) |
+| `firmware/hidkvm/src/net.*` | Wi-Fi, mDNS, HTTP API |
+| `firmware/hidkvm/src/ui.*` | round debug screen, touch, BOOT button |
+| `firmware/hidkvm/src/console.*` | USB serial console (provisioning) |
+| `test/` | host unit tests for `src/core` (`make -C test`) |
+| `tools/` | `hidkvm.py` client, `flash.py`, `serial_console.py`, `hil_test.py` |
+
+## Build, flash, test
+
+```sh
+make -C test                              # unit tests, any machine with g++
+./scripts/build.sh                        # needs arduino-cli + esp32 core 3.x/4.x, see README
+python3 tools/flash.py build/hidkvm.ino.bin   # on the machine the board is plugged into
+sudo HIDKVM_HOST=... HIDKVM_TOKEN=... python3 tools/hil_test.py --flashmode
+```
+
+`hil_test.py` grabs the board's input devices exclusively, so keystrokes never
+reach the desktop. Run it before every merge that changes firmware.
+
+## Rules that bit us (keep them)
+
+- The first `USBHID` object constructed sets the interface protocol. The
+  keyboard must be constructed first (all HID objects live in `usb_hid.cpp`).
+- The absolute pointer reports position only. Buttons and wheel go through the
+  relative mouse; Linux drops buttons declared in a second pointer collection.
+- In boot protocol (BIOS) the report ID is stripped, so pointer reports are
+  dropped instead of being misread as keystrokes.
+- After a software-requested bootloader entry, reset with esptool
+  `--after watchdog-reset`; an RTS reset lands back in the bootloader.
+- The kernel only reports an absolute axis that changed. Tests read the final
+  `absinfo` value instead of counting events.
+
+## Driving a computer with it
+
+1. Look first (screenshot from the target over SSH/VNC, or a camera), then act.
+2. Prefer one `/api/cmd` call with `steps` over many calls (rate limit: 5/s).
+3. Coordinates are target-screen pixels; set the size once with
+   `hidkvm.py screen --size WxH`. Multi-monitor: the absolute range spans the
+   whole desktop bounding box.
+4. Text is US layout ASCII only. Use `key` for shortcuts (`cmd+space`, `ctrl+alt+t`).
+5. A human can pause everything with the BOOT button. `423` means paused: stop
+   and tell the human, do not retry in a loop.

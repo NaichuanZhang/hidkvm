@@ -1,0 +1,170 @@
+# hidkvm
+
+An ESP32-S3 board that plugs into a computer as a **real USB keyboard and mouse**
+and takes commands over the **LAN**: type, press shortcuts, move and click at exact
+screen coordinates. The computer needs no software, drivers or permissions. The keyboard
+speaks the BIOS boot protocol, so it is meant to work in BIOS/UEFI setup too
+(implemented; not yet verified on real firmware).
+
+Built for AI agents: look at the screen (screenshot, camera), then `POST` one JSON
+request with the steps to perform. A round touchscreen shows everything you need to
+debug it, and the BOOT button is a physical kill switch.
+
+```
+ agent / script ──HTTP (LAN)──▶  hidkvm board  ──USB HID──▶  target computer
+                                  (this repo)         (sees a keyboard + mouse)
+```
+
+Status: v1, USB only. Tested on a Waveshare ESP32-S3-Touch-AMOLED-1.43C against
+Ubuntu 26.04 (GNOME).
+
+## Features
+
+- **USB HID**: boot-protocol keyboard (BIOS-compatible), relative mouse with 5
+  buttons and wheel, absolute pointer (0..32767, position-only) for pixel-exact moves.
+- **HTTP API** on port 80 with a bearer token; mDNS name `hidkvm.local`.
+- **Steps**: up to 64 actions per request (`type`, `key`, `move`, `moverel`,
+  `click`, `down`, `up`, `scroll`, `wait`, `release`), validated before anything
+  is sent.
+- **Safety**: token required on every API call, rate limits, BOOT button / API pause,
+  typed text never logged or shown, everything released on pause or error.
+- **Debug screen** (466x466 round AMOLED, tap or swipe to change page):
+  overview, network, USB/HID, activity log, pointer map, system. The same image is
+  available as `GET /api/screen.bmp`.
+- **No-button reflash**: `tools/flash.py` makes the running firmware reboot into the
+  ROM bootloader (1200-baud touch, or `POST /api/flashmode`), flashes, and resets.
+- **Wi-Fi setup AP** if no network is configured or it cannot connect for 60 s.
+
+## Hardware
+
+| | |
+|---|---|
+| Board | Waveshare ESP32-S3-Touch-AMOLED-1.43C (ESP32-S3-PICO-1-N8R8: 8 MB flash, 8 MB PSRAM) |
+| USB | the board's single USB-C (native USB) goes to the target computer |
+| Display | 1.43" 466x466 AMOLED, CO5300 over QSPI; CST820 touch |
+
+Other ESP32-S3 boards with native USB work too: change `config.h` (the display and
+touch are optional; the API and HID do not depend on them).
+
+## Build
+
+Requirements: [arduino-cli](https://arduino.github.io/arduino-cli/), the
+`esp32:esp32` core (tested with 4.0.0), and the libraries
+`GFX Library for Arduino` and `ArduinoJson` (7.x).
+
+```sh
+arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli core update-index && arduino-cli core install esp32:esp32
+arduino-cli lib install "GFX Library for Arduino" ArduinoJson
+./scripts/build.sh            # -> build/hidkvm.ino.bin and build/hidkvm.ino.merged.bin
+make -C test                  # host unit tests
+```
+
+## Flash
+
+First time (board still on factory firmware, or anything else):
+
+```sh
+pip install esptool pyserial
+esptool --chip esp32s3 --port /dev/ttyACM0 write-flash -z 0x0 build/hidkvm.ino.merged.bin
+```
+
+After that, no buttons needed:
+
+```sh
+python3 tools/flash.py build/hidkvm.ino.bin
+```
+
+Last resort if the firmware is broken: hold **BOOT**, press **PWR** (or replug USB),
+release BOOT, then flash with esptool as above.
+
+## Provision (once, over USB serial)
+
+```sh
+python3 tools/serial_console.py <<'EOF'
+wifi-ssid MyNetwork
+wifi-psk my-wifi-password
+token a-long-random-token-at-least-16-chars
+screen 1920 1080
+reboot
+EOF
+```
+
+Secrets are read from stdin so they stay out of shell history and process lists.
+The board never echoes them. Other console commands: `status`, `cmd <json>`,
+`pause`, `resume`, `flashmode`, `forget` (erase settings).
+
+## API
+
+All `/api/*` routes need `Authorization: Bearer <token>`. JSON bodies need
+`Content-Type: application/json`.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/status` | USB, network, pointer and system state |
+| POST | `/api/cmd` | run one step or `{"steps":[...]}` |
+| GET | `/api/log` | last 16 commands (typed text masked) |
+| POST | `/api/pause`, `/api/resume` | kill switch (also the BOOT button) |
+| POST | `/api/config` | `{"screen_w":1920,"screen_h":1080}` |
+| GET | `/api/screen.bmp` | the board's own display |
+| POST | `/api/flashmode`, `/api/reboot` | reboot into the USB bootloader / the app |
+
+Steps:
+
+```json
+{"op":"type","text":"hello\n"}
+{"op":"key","keys":"ctrl+shift+t"}
+{"op":"move","x":960,"y":540}
+{"op":"click","x":960,"y":540,"button":"left","count":2}
+{"op":"down","button":"left"}  {"op":"up","button":"left"}
+{"op":"moverel","dx":-40,"dy":10}
+{"op":"scroll","dy":-3}
+{"op":"wait","ms":250}
+{"op":"release"}
+```
+
+Coordinates are pixels on the target screen (set its size with `/api/config`), or
+add `"space":"hid"` to pass 0..32767 directly. Key names: letters, digits, `f1`-`f24`,
+`enter`, `esc`, `tab`, `space`, `backspace`, `delete`, arrows, `home`, `end`,
+`pageup`, `pagedown`, `insert`, `capslock`, `printscreen`, `kp0`-`kp9`, ... and
+modifiers `ctrl`, `shift`, `alt`/`option`, `cmd`/`win`/`super`/`gui`, and
+`rctrl`, `rshift`, `ralt`/`altgr`, `rgui`/`rcmd`. Text is US-layout ASCII.
+
+Status codes: `400` invalid request (nothing was sent), `401` bad token, `409` busy,
+`423` paused, `429` rate limited, `503` USB not ready or token not provisioned.
+
+Client: `tools/hidkvm.py` (standard library only).
+
+```sh
+export HIDKVM_HOST=hidkvm.local HIDKVM_TOKEN=...
+python3 tools/hidkvm.py click 800 450 --double
+python3 tools/hidkvm.py steps '[{"op":"key","keys":"super"},{"op":"type","text":"terminal\n"}]'
+```
+
+## Testing
+
+- `make -C test`: 100+ host unit tests for the key tables, request parsing and the
+  executor's exact report sequences (ASan/UBSan on).
+- `tools/hil_test.py`: hardware-in-the-loop on a Linux machine the board is plugged
+  into. It grabs the board's input devices and checks what the kernel really
+  receives: every printable character, combos, absolute positions, clicks, drags,
+  relative moves, scroll, validation, pause, log masking, LEDs, the screen dump,
+  rate limiting and (`--flashmode`) the bootloader round trip.
+
+## Security
+
+Anything that can type on a computer controls it. Keep the board on a network you
+trust, use a long random token, and do not expose port 80 to the internet. There
+is no TLS on the LAN API in v1.
+
+## Limits (v1)
+
+- USB only (no Bluetooth yet).
+- In BIOS boot protocol only the keyboard is active (pointer reports are dropped).
+  Not yet verified against real BIOS/UEFI firmware.
+- US keyboard layout only.
+- The board is powered by the target's USB port, so it restarts when the target does.
+
+## License
+
+MIT

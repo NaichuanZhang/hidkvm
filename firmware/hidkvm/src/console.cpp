@@ -1,0 +1,108 @@
+#include "console.h"
+#include <Arduino.h>
+#include <WiFi.h>
+#include "../config.h"
+#include "net.h"
+#include "state.h"
+#include "store.h"
+#include "usb_hid.h"
+
+// Line commands on the USB serial port. Secrets are never echoed back.
+//   help | status | wifi-ssid <name> | wifi-psk <password> | token <token>
+//   screen <w> <h> | cmd <json> | pause | resume | reboot | flashmode | forget
+
+namespace {
+
+String line;
+
+void ok(const char* msg) { Serial.printf("ok %s\n", msg); }
+void bad(const char* msg) { Serial.printf("error %s\n", msg); }
+
+void printStatus() {
+  Serial.printf("hidkvm %s up %lus\n", FW_VERSION, (unsigned long)(millis() / 1000));
+  Serial.printf("wifi ssid=%s up=%d ip=%s rssi=%d ap=%d psk=%s\n", gSettings.ssid.c_str(), (int)g.wifiUp, g.ip,
+                (int)g.rssi, (int)g.apMode, gSettings.psk.length() ? "set" : "unset");
+  Serial.printf("token=%s screen=%ldx%ld paused=%d\n", g.tokenSet ? "set" : "unset", long(g.screen.w),
+                long(g.screen.h), (int)g.paused);
+  Serial.printf("usb mounted=%d suspended=%d protocol=%s leds=%u kb=%lu mouse=%lu errors=%lu\n", (int)g.usbMounted,
+                (int)g.usbSuspended, g.hidProtocol ? "report" : "boot", g.leds, (unsigned long)g.kbReports,
+                (unsigned long)g.mouseReports, (unsigned long)g.usbErrors);
+  Serial.printf("display=%d touch=%d heap=%lu psram=%lu error=%s\n", (int)g.displayOk, (int)g.touchOk,
+                (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram(), g.lastError);
+}
+
+void handle(String s) {
+  s.trim();
+  if (!s.length()) return;
+  int sp = s.indexOf(' ');
+  String cmd = sp < 0 ? s : s.substring(0, sp);
+  String arg = sp < 0 ? String() : s.substring(sp + 1);
+
+  if (cmd == "help") {
+    Serial.println("commands: status | wifi-ssid <name> | wifi-psk <password> | token <token> | screen <w> <h> |");
+    Serial.println("          cmd <json> | pause | resume | reboot | flashmode | forget");
+  } else if (cmd == "status") {
+    printStatus();
+  } else if (cmd == "wifi-ssid") {
+    if (!arg.length() || arg.length() > 32) return bad("ssid must be 1..32 chars");
+    storeSaveWifi(arg, gSettings.psk);
+    gSettings.ssid = arg;
+    ok("ssid saved; reboot to apply");
+  } else if (cmd == "wifi-psk") {
+    if (arg.length() && (arg.length() < 8 || arg.length() > 63)) return bad("password must be 8..63 chars (or empty for open)");
+    storeSaveWifi(gSettings.ssid, arg);
+    gSettings.psk = arg;
+    ok("password saved; reboot to apply");
+  } else if (cmd == "token") {
+    if (arg.length() < 16 || arg.length() > 128) return bad("token must be 16..128 chars");
+    storeSaveToken(arg);
+    gSettings.token = arg;
+    g.tokenSet = true;
+    ok("token saved");
+  } else if (cmd == "screen") {
+    long w = 0, h = 0;
+    if (sscanf(arg.c_str(), "%ld %ld", &w, &h) != 2 || w < 64 || h < 64 || w > 16384 || h > 16384) return bad("usage: screen <w> <h>");
+    storeSaveScreen(w, h);
+    gSettings.screenW = w;
+    gSettings.screenH = h;
+    netApplyScreen();
+    ok("screen saved");
+  } else if (cmd == "cmd") {
+    String reply;
+    int code = runCommand(arg.c_str(), arg.length(), "serial", reply);
+    Serial.printf("%d %s\n", code, reply.c_str());
+  } else if (cmd == "pause" || cmd == "resume") {
+    g.paused = cmd == "pause";
+    if (g.paused) g.releaseReq = true;
+    logAction("serial", cmd.c_str(), true, 0);
+    ok(cmd.c_str());
+  } else if (cmd == "reboot") {
+    ok("rebooting");
+    Serial.flush();
+    delay(100);
+    ESP.restart();
+  } else if (cmd == "flashmode") {
+    ok("rebooting into the USB bootloader");
+    Serial.flush();
+    rebootToBootloader();
+  } else if (cmd == "forget") {
+    storeErase();
+    ok("settings erased; rebooting");
+    Serial.flush();
+    delay(100);
+    ESP.restart();
+  } else {
+    bad("unknown command (try help)");
+  }
+}
+
+}  // namespace
+
+void consoleLoop() {
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') { handle(line); line = ""; continue; }
+    if (line.length() < 4200) line += c;
+  }
+}
