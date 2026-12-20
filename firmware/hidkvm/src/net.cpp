@@ -1,6 +1,7 @@
 #include "net.h"
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <ArduinoJson.h>
@@ -209,7 +210,7 @@ void handleScreen() {
 void startAp() {
   if (g.apMode) return;
   uint8_t mac[6];
-  WiFi.macAddress(mac);
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);  // WiFi.macAddress() is zero until the radio starts
   snprintf(g.apSsid, sizeof g.apSsid, "hidkvm-%02X%02X", mac[4], mac[5]);
   const char* alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
   for (int i = 0; i < 10; i++) g.apPass[i] = alphabet[esp_random() % 31];
@@ -275,7 +276,9 @@ void netInit() {
   netApplyScreen();
   WiFi.persistent(false);
   WiFi.setHostname(MDNS_NAME);
-  hk::copyStr(g.mac, sizeof g.mac, WiFi.macAddress().c_str());
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);  // WiFi.macAddress() is zero until the radio starts
+  snprintf(g.mac, sizeof g.mac, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   if (gSettings.ssid.length()) {
     WiFi.mode(WIFI_STA);
     WiFi.begin(gSettings.ssid.c_str(), gSettings.psk.c_str());
