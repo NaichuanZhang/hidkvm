@@ -11,6 +11,7 @@ void storeLoad(Settings& s) {
   s.token = p.getString("token", "");
   s.screenW = p.getInt("sw", 1920);
   s.screenH = p.getInt("sh", 1080);
+  s.open = p.getBool("open", false);
   p.end();
 }
 
@@ -34,6 +35,13 @@ void storeSaveScreen(int32_t w, int32_t h) {
   p.begin(NS, false);
   p.putInt("sw", w);
   p.putInt("sh", h);
+  p.end();
+}
+
+void storeSaveOpen(bool open) {
+  Preferences p;
+  p.begin(NS, false);
+  p.putBool("open", open);
   p.end();
 }
 

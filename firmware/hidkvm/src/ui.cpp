@@ -5,6 +5,7 @@
 #include <math.h>
 #include "../config.h"
 #include "state.h"
+#include "store.h"
 
 namespace {
 
@@ -150,7 +151,8 @@ void pageOverview() {
   y = row(y, "ip", b, g.wifiUp ? C_FG : C_WARN);
   snprintf(b, sizeof b, "%s %ddBm", g.ssid[0] ? g.ssid : "-", (int)g.rssi);
   y = row(y, "wifi", b);
-  y = row(y, "token", g.tokenSet ? "set" : "MISSING", g.tokenSet ? C_OK : C_BAD);
+  if (gSettings.open) y = row(y, "auth", "off (LAN open)", C_WARN);
+  else y = row(y, "token", g.tokenSet ? "set" : "MISSING", g.tokenSet ? C_OK : C_BAD);
   if (g.busy) y = row(y, "doing", g.busyWhat, C_BUSY);
   else {
     xSemaphoreTake(gLock, portMAX_DELAY);
@@ -291,7 +293,8 @@ void pageSystem() {
   snprintf(b, sizeof b, "%.1f C", temperatureRead());
   y = row(y, "temp", b);
   y = row(y, "touch", g.touchOk ? "ok" : "not found", g.touchOk ? C_OK : C_WARN);
-  y = row(y, "token", g.tokenSet ? "set" : "MISSING", g.tokenSet ? C_OK : C_BAD);
+  if (gSettings.open) y = row(y, "auth", "off (LAN open)", C_WARN);
+  else y = row(y, "token", g.tokenSet ? "set" : "MISSING", g.tokenSet ? C_OK : C_BAD);
   row(y, "error", g.lastError[0] ? g.lastError : "none", g.lastError[0] ? C_BAD : C_FG);
 }
 

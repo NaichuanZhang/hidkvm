@@ -177,3 +177,39 @@ TEST(util_copystr) {
   copyStr(e.source, sizeof e.source, "255.255.255.255:65535-extra");
   CHECK_EQ(std::strlen(e.source), sizeof e.source - 1);
 }
+
+// ---------- hostAllowed (DNS-rebinding guard) ----------
+
+TEST(util_host_allowed) {
+  CHECK(hostAllowed("192.168.1.189", "hidkvm"));
+  CHECK(hostAllowed("192.168.1.189:80", "hidkvm"));
+  CHECK(hostAllowed("100.64.0.7", "hidkvm"));
+  CHECK(hostAllowed("localhost:8080", "hidkvm"));
+  CHECK(hostAllowed("LOCALHOST", "hidkvm"));
+  CHECK(hostAllowed("hidkvm", "hidkvm"));
+  CHECK(hostAllowed("hidkvm.local", "hidkvm"));
+  CHECK(hostAllowed("HIDKVM.LOCAL:80", "hidkvm"));
+  CHECK(hostAllowed("[fe80::1]", "hidkvm"));
+  CHECK(hostAllowed("[::1]:8080", "hidkvm"));
+  CHECK(hostAllowed("", "hidkvm"));
+  CHECK(hostAllowed(nullptr, "hidkvm"));
+}
+
+TEST(util_host_refused) {
+  CHECK(!hostAllowed("evil.example", "hidkvm"));
+  CHECK(!hostAllowed("evil.example:80", "hidkvm"));
+  CHECK(!hostAllowed("hidkvm.evil.example", "hidkvm"));   // a name the attacker controls
+  CHECK(!hostAllowed("hidkvm.local.evil.example", "hidkvm"));
+  CHECK(!hostAllowed("xhidkvm.local", "hidkvm"));
+  CHECK(!hostAllowed("192.168.1.189.nip.io", "hidkvm"));   // rebinding-as-a-service
+  CHECK(!hostAllowed("1.2.3", "hidkvm"));
+  CHECK(!hostAllowed("1.2.3.4.5", "hidkvm"));
+  CHECK(!hostAllowed("1..2.3", "hidkvm"));
+  CHECK(!hostAllowed("1234.1.1.1", "hidkvm"));
+  CHECK(!hostAllowed("192.168.1.189:", "hidkvm"));
+  CHECK(!hostAllowed("192.168.1.189:8o", "hidkvm"));
+  CHECK(!hostAllowed("[::1]x", "hidkvm"));
+  CHECK(!hostAllowed("[::1", "hidkvm"));
+  std::string longHost(100, 'a');
+  CHECK(!hostAllowed(longHost.c_str(), "hidkvm"));
+}

@@ -2,7 +2,7 @@
 // Pins from the vendor docs; change here for another board.
 #pragma once
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.3.0"
 
 // 1.43" 466x466 AMOLED, CO5300 over QSPI
 #define PIN_LCD_CS 15

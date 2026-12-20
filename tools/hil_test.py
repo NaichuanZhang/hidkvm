@@ -130,10 +130,25 @@ def run_cmd(ev, body, expect=200):
 
 # ---- cases ----
 
-@case("auth: missing and wrong token are refused")
+def auth_open():
+    return api("GET", "/api/status")[1].get("auth") == "off"
+
+
+@case("auth: token checked (or auth off), browser requests always refused")
 def t_auth(ev, st):
-    check(api("GET", "/api/status", token="")[0] == 401, "no token should be 401")
-    check(api("GET", "/api/status", token="x" * 32)[0] == 401, "wrong token should be 401")
+    if auth_open():
+        check(api("GET", "/api/status", token="")[0] == 200, "auth off but no-token request refused")
+    else:
+        check(api("GET", "/api/status", token="")[0] == 401, "no token should be 401")
+        check(api("GET", "/api/status", token="x" * 32)[0] == 401, "wrong token should be 401")
+    # What a web page can send: an Origin header, or a rebound Host name. Neither may act.
+    for hdr in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Host": "evil.example"},
+                {"Host": "hidkvm.evil.example"}):
+        code, _ = api("POST", "/api/cmd", {"op": "type", "text": "x"}, headers=hdr)
+        check(code == 403, f"browser-like request {hdr} got {code}")
+    check(not ev.drain(), "a refused browser request produced input")
+    code, s = api("GET", "/api/status", headers={"Host": "hidkvm.local"})
+    check(code == 200, f"Host hidkvm.local refused: {code}")
     code, s = api("GET", "/api/status")
     check(code == 200 and s["ok"], f"status {code}")
     check(s["usb"]["mounted"] and s["usb"]["protocol"] == "report", f"usb {s['usb']}")
@@ -288,7 +303,9 @@ def t_target(ev, st):
     red, blue = struct.pack("<H", 0xF800), struct.pack("<H", 0x001F)
     img = b"".join((red * (w // 2) + blue * (w // 2)) for _ in range(h))
     hdr = {"X-Width": str(w), "X-Height": str(h), "X-Show": "1"}
-    check(api("POST", "/api/target", img, token="wrong-token-wrong", headers=hdr)[0] == 401, "bad token accepted")
+    if not auth_open():
+        check(api("POST", "/api/target", img, token="wrong-token-wrong", headers=hdr)[0] == 401, "bad token accepted")
+    check(api("POST", "/api/target", img, headers={**hdr, "Origin": "https://evil.example"})[0] == 403, "browser push accepted")
     check(api("POST", "/api/target", img[:-2], headers=hdr)[0] == 400, "short body accepted")
     check(api("POST", "/api/target", img, headers={**hdr, "X-Width": "467"})[0] == 400, "oversize accepted")
     code, r = api("POST", "/api/target", img, headers=hdr)
@@ -344,8 +361,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--flashmode", action="store_true", help="also test the reboot-to-bootloader API (board reboots)")
     a = ap.parse_args()
-    if not TOKEN:
-        sys.exit("set HIDKVM_TOKEN")
     devs = [evdev.InputDevice(p) for p in evdev.list_devices()]
     devs = [d for d in devs if d.info.vendor == VID]
     if not devs:

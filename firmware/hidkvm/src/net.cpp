@@ -40,9 +40,18 @@ void sendErr(int code, const char* msg) {
   sendJson(code, d);
 }
 
-// Every /api route goes through here: token must be provisioned and match.
+// Requests a web page could have made: browsers send Origin on every cross-site (and
+// same-origin) POST, and a DNS-rebinding page sends its own name as Host. Agents and
+// curl send neither, so refusing both costs nothing and keeps web pages out.
+bool fromBrowser() {
+  return server.hasHeader("Origin") || !hk::hostAllowed(server.header("Host").c_str(), MDNS_NAME);
+}
+
+// Every /api route goes through here: browser guard, then the token unless auth is off.
 bool authed() {
   g.requests++;
+  if (fromBrowser()) { sendErr(403, "browser requests are refused"); return false; }
+  if (gSettings.open) return true;
   if (!g.tokenSet) { sendErr(503, "no API token set; provision one over USB serial"); return false; }
   const char* tok = hk::bearer(server.header("Authorization").c_str());
   if (!hk::tokenEquals(gSettings.token.c_str(), tok)) {
@@ -55,7 +64,7 @@ bool authed() {
 }
 
 void handleRoot() {
-  server.send(200, "text/plain", "hidkvm " FW_VERSION "\nAPI: /api/status, /api/cmd (Bearer token required)\n");
+  server.send(200, "text/plain", "hidkvm " FW_VERSION "\nAPI: /api/status, /api/cmd\n");
 }
 
 void handleStatus() {
@@ -66,6 +75,7 @@ void handleStatus() {
   d["uptime_ms"] = millis();
   d["paused"] = (bool)g.paused;
   d["busy"] = (bool)g.busy;
+  d["auth"] = gSettings.open ? "off" : "token";
   JsonObject u = d["usb"].to<JsonObject>();
   u["mounted"] = (bool)g.usbMounted;
   u["suspended"] = (bool)g.usbSuspended;
@@ -195,7 +205,7 @@ void handleTargetRaw() {
   if (r.status == RAW_START) {
     up = {};
     long w = server.header("X-Width").toInt(), h = server.header("X-Height").toInt();
-    bool tokOk = g.tokenSet && hk::tokenEquals(gSettings.token.c_str(), hk::bearer(server.header("Authorization").c_str()));
+    bool tokOk = !fromBrowser() && (gSettings.open || (g.tokenSet && hk::tokenEquals(gSettings.token.c_str(), hk::bearer(server.header("Authorization").c_str()))));
     if (!tokOk || !uiViewBack() || w < 1 || h < 1 || w > LCD_W || h > LCD_H) return;
     up.accept = true; up.w = w; up.h = h; up.want = size_t(w) * size_t(h) * 2;
   } else if (r.status == RAW_WRITE && up.accept) {
@@ -338,8 +348,8 @@ void netInit() {
   }
   staStartMs = millis();
 
-  const char* hdrs[] = {"Authorization", "X-Width", "X-Height", "X-Show"};
-  server.collectHeaders(hdrs, 4);
+  const char* hdrs[] = {"Authorization", "X-Width", "X-Height", "X-Show", "Origin", "Host"};
+  server.collectHeaders(hdrs, 6);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/cmd", HTTP_POST, handleCmd);

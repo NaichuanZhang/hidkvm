@@ -17,6 +17,43 @@ inline bool tokenEquals(const char* expected, const char* given) {
   return diff == 0;
 }
 
+// Host header allowlist, the DNS-rebinding guard: a page on evil.example that rebinds its
+// name to the board still sends "Host: evil.example". Allowed: an IPv4 or [IPv6] literal,
+// localhost (SSH tunnels), and the board's own names. Optional ":port". Empty = allowed
+// (HTTP/1.0 clients; a browser always sends Host). `name` is the mDNS name, e.g. "hidkvm".
+inline bool hostAllowed(const char* host, const char* name) {
+  if (!host || !*host) return true;
+  char h[64];
+  size_t n = 0;
+  if (host[0] == '[') {  // [v6]:port
+    const char* e = strchr(host, ']');
+    return e && e[1] == 0 ? true : (e && e[1] == ':');
+  }
+  for (; host[n] && host[n] != ':'; n++) {
+    if (n >= sizeof h - 1) return false;
+    char c = host[n];
+    h[n] = (c >= 'A' && c <= 'Z') ? char(c + 32) : c;
+  }
+  h[n] = 0;
+  if (host[n] == ':') {  // port: digits only
+    const char* p = host + n + 1;
+    if (!*p) return false;
+    for (; *p; p++) if (*p < '0' || *p > '9') return false;
+  }
+  int dots = 0, digits = 0;
+  bool ipv4 = n > 0;
+  for (size_t i = 0; i < n && ipv4; i++) {
+    if (h[i] == '.') { if (!digits) ipv4 = false; dots++; digits = 0; }
+    else if (h[i] >= '0' && h[i] <= '9') { if (++digits > 3) ipv4 = false; }
+    else ipv4 = false;
+  }
+  if (ipv4 && dots == 3 && digits) return true;
+  if (!strcmp(h, "localhost")) return true;
+  size_t ln = strlen(name);
+  if (!strcmp(h, name)) return true;
+  return n == ln + 6 && !strncmp(h, name, ln) && !strcmp(h + ln, ".local");
+}
+
 // "Bearer <token>" -> pointer to <token>, or nullptr.
 inline const char* bearer(const char* header) {
   if (!header || strncmp(header, "Bearer ", 7) != 0) return nullptr;

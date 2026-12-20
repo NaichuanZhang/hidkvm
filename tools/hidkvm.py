@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hidkvm client. Python 3 standard library only.
 
-  export HIDKVM_HOST=hidkvm.local HIDKVM_TOKEN=...
+  export HIDKVM_HOST=hidkvm.local HIDKVM_TOKEN=...   (no token needed if the board has auth off)
   hidkvm.py status
   hidkvm.py type "hello world"           hidkvm.py key ctrl+alt+t
   hidkvm.py click 800 450 [--right] [--double]
@@ -42,7 +42,8 @@ def call(method, path, body=None, raw=False, data=None, headers=None):
         data = json.dumps(body).encode()
         headers = {"Content-Type": "application/json", **(headers or {})}
     req = urllib.request.Request(f"http://{host}{path}", data=data, method=method)
-    req.add_header("Authorization", "Bearer " + token)
+    if token:  # not needed when the board runs with auth off
+        req.add_header("Authorization", "Bearer " + token)
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:

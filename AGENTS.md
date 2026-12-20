@@ -42,6 +42,9 @@ reach the desktop. Run it before every merge that changes firmware.
 
 ## Rules that bit us (keep them)
 
+- `auth off` removes the token, never the browser guard: a web page on the LAN must
+  not be able to type. Requests with an `Origin` header or a foreign `Host` get 403.
+
 - The first `USBHID` object constructed sets the interface protocol. The
   keyboard must be constructed first (all HID objects live in `usb_hid.cpp`).
 - The absolute pointer reports position only. Buttons and wheel go through the

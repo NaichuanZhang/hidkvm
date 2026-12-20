@@ -8,7 +8,7 @@
 #include "usb_hid.h"
 
 // Line commands on the USB serial port. Secrets are never echoed back.
-//   help | status | wifi-ssid <name> | wifi-psk <password> | token <token>
+//   help | status | wifi-ssid <name> | wifi-psk <password> | token <token> | auth on|off
 //   screen <w> <h> | cmd <json> | pause | resume | reboot | flashmode | forget
 
 namespace {
@@ -22,7 +22,8 @@ void printStatus() {
   Serial.printf("hidkvm %s up %lus\n", FW_VERSION, (unsigned long)(millis() / 1000));
   Serial.printf("wifi ssid=%s up=%d ip=%s rssi=%d ap=%d psk=%s\n", gSettings.ssid.c_str(), (int)g.wifiUp, g.ip,
                 (int)g.rssi, (int)g.apMode, gSettings.psk.length() ? "set" : "unset");
-  Serial.printf("token=%s screen=%ldx%ld paused=%d\n", g.tokenSet ? "set" : "unset", long(g.screen.w),
+  Serial.printf("auth=%s token=%s screen=%ldx%ld paused=%d\n", gSettings.open ? "off" : "token",
+                g.tokenSet ? "set" : "unset", long(g.screen.w),
                 long(g.screen.h), (int)g.paused);
   Serial.printf("usb mounted=%d suspended=%d protocol=%s leds=%u kb=%lu mouse=%lu errors=%lu\n", (int)g.usbMounted,
                 (int)g.usbSuspended, g.hidProtocol ? "report" : "boot", g.leds, (unsigned long)g.kbReports,
@@ -40,7 +41,7 @@ void handle(String s) {
 
   if (cmd == "help") {
     Serial.println("commands: status | wifi-ssid <name> | wifi-psk <password> | token <token> | screen <w> <h> |");
-    Serial.println("          cmd <json> | pause | resume | reboot | flashmode | forget");
+    Serial.println("          screen <w> <h> | cmd <json> | pause | resume | reboot | flashmode | forget");
   } else if (cmd == "status") {
     printStatus();
   } else if (cmd == "wifi-ssid") {
@@ -59,6 +60,13 @@ void handle(String s) {
     gSettings.token = arg;
     g.tokenSet = true;
     ok("token saved");
+  } else if (cmd == "auth") {
+    // off: no token on the LAN API. Only for a trusted LAN/tailnet; the browser guard
+    // (no Origin header, Host must be an IP or the board's name) still applies.
+    if (arg != "on" && arg != "off") return bad("usage: auth on|off");
+    gSettings.open = arg == "off";
+    storeSaveOpen(gSettings.open);
+    ok(gSettings.open ? "auth off: API open to the LAN" : "auth on: token required");
   } else if (cmd == "screen") {
     long w = 0, h = 0;
     if (sscanf(arg.c_str(), "%ld %ld", &w, &h) != 2 || w < 64 || h < 64 || w > 16384 || h > 16384) return bad("usage: screen <w> <h>");

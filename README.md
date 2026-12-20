@@ -95,11 +95,16 @@ EOF
 
 Secrets are read from stdin so they stay out of shell history and process lists.
 The board never echoes them. Other console commands: `status`, `cmd <json>`,
-`pause`, `resume`, `flashmode`, `forget` (erase settings).
+`pause`, `resume`, `flashmode`, `forget` (erase settings), and `auth on|off`.
+
+`auth off` drops the token for a board that only lives on a LAN or tailnet you trust:
+every API call is then accepted without `Authorization`. It is a USB-only switch, so
+nobody can turn it off over the network, and it survives reboots.
 
 ## API
 
-All `/api/*` routes need `Authorization: Bearer <token>`. JSON bodies need
+All `/api/*` routes need `Authorization: Bearer <token>` (unless the board is set to
+`auth off`). JSON bodies need
 `Content-Type: application/json`.
 
 | Method | Path | |
@@ -134,7 +139,8 @@ add `"space":"hid"` to pass 0..32767 directly. Key names: letters, digits, `f1`-
 modifiers `ctrl`, `shift`, `alt`/`option`, `cmd`/`win`/`super`/`gui`, and
 `rctrl`, `rshift`, `ralt`/`altgr`, `rgui`/`rcmd`. Text is US-layout ASCII.
 
-Status codes: `400` invalid request (nothing was sent), `401` bad token, `409` busy,
+Status codes: `400` invalid request (nothing was sent), `401` bad token, `403` browser
+request refused, `409` busy,
 `423` paused, `429` rate limited, `503` USB not ready or token not provisioned.
 
 Client: `tools/hidkvm.py` (standard library only).
@@ -177,7 +183,17 @@ sudo tools/grab_linux_kms.sh /tmp/s.png && python3 tools/hidkvm.py show /tmp/s.p
 
 Anything that can type on a computer controls it. Keep the board on a network you
 trust, use a long random token, and do not expose port 80 to the internet. There
-is no TLS on the LAN API in v1.
+is no TLS on the LAN API, so the token is visible to anyone who can watch LAN traffic.
+
+**Browser guard (always on, also with `auth off`).** A web page opened on any machine
+on the LAN can send requests to the board. Without a token that would let any site
+type on the target. So every `/api` request is refused (`403`) if it carries an
+`Origin` header, which browsers add to every POST, or if its `Host` is not an IP
+address, `localhost` or the board's own name (`hidkvm`, `hidkvm.local`), which defeats
+DNS rebinding. curl, the CLI and agents send neither and are unaffected.
+
+With `auth off`, every device on the network can drive the target. Use it only on a
+network where that is acceptable.
 
 ## Limits (v1)
 
@@ -186,6 +202,10 @@ is no TLS on the LAN API in v1.
   Not yet verified against real BIOS/UEFI firmware.
 - US keyboard layout only.
 - The board is powered by the target's USB port, so it restarts when the target does.
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md): macOS, Windows, Android and iOS targets, Bluetooth HID.
 
 ## License
 
