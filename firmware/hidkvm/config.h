@@ -2,7 +2,7 @@
 // Pins from the vendor docs; change here for another board.
 #pragma once
 
-#define FW_VERSION "0.4.0"
+#define FW_VERSION "0.5.0"
 
 // 1.43" 466x466 AMOLED, CO5300 over QSPI
 #define PIN_LCD_CS 15
@@ -28,5 +28,6 @@
 
 #define HTTP_PORT 80
 #define MDNS_NAME "hidkvm"
+#define BLE_NAME "hidkvm"  // Bluetooth device name hosts show when pairing
 #define UI_DIM_AFTER_MS 120000
 #define WIFI_AP_FALLBACK_MS 60000  // start the setup access point if STA has not connected by then

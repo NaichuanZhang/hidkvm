@@ -5,11 +5,13 @@
 #include "net.h"
 #include "state.h"
 #include "store.h"
+#include "ble_hid.h"
 #include "usb_hid.h"
 
 // Line commands on the USB serial port. Secrets are never echoed back.
 //   help | status | wifi-ssid <name> | wifi-psk <password> | token <token> | auth on|off
-//   screen <w> <h> | cmd <json> | pause | resume | reboot | flashmode | forget
+//   screen <w> <h> | output usb|ble|both | ble pair [seconds] | ble forget
+//   cmd <json> | pause | resume | reboot | flashmode | forget
 
 namespace {
 
@@ -28,6 +30,10 @@ void printStatus() {
   Serial.printf("usb mounted=%d suspended=%d protocol=%s leds=%u kb=%lu mouse=%lu errors=%lu\n", (int)g.usbMounted,
                 (int)g.usbSuspended, g.hidProtocol ? "report" : "boot", g.leds, (unsigned long)g.kbReports,
                 (unsigned long)g.mouseReports, (unsigned long)g.usbErrors);
+  Serial.printf("output=%s ble on=%d connected=%d secure=%d peer=%s bonds=%u reports=%lu errors=%lu rejected=%lu\n",
+                hk::outputName(gSettings.output), (int)g.bleOn, (int)g.bleConnected, (int)g.bleSecure, g.blePeer,
+                (unsigned)g.bleBonds, (unsigned long)g.bleReports, (unsigned long)g.bleErrors,
+                (unsigned long)g.bleRejected);
   Serial.printf("display=%d touch=%d heap=%lu psram=%lu error=%s\n", (int)g.displayOk, (int)g.touchOk,
                 (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram(), g.lastError);
 }
@@ -41,7 +47,8 @@ void handle(String s) {
 
   if (cmd == "help") {
     Serial.println("commands: status | wifi-ssid <name> | wifi-psk <password> | token <token> | screen <w> <h> |");
-    Serial.println("          screen <w> <h> | cmd <json> | pause | resume | reboot | flashmode | forget");
+    Serial.println("          output usb|ble|both | ble pair [seconds] | ble forget |");
+    Serial.println("          cmd <json> | pause | resume | reboot | flashmode | forget");
   } else if (cmd == "status") {
     printStatus();
   } else if (cmd == "wifi-ssid") {
@@ -75,6 +82,27 @@ void handle(String s) {
     gSettings.screenH = h;
     netApplyScreen();
     ok("screen saved");
+  } else if (cmd == "output") {
+    uint8_t o;
+    if (!hk::parseOutput(arg.c_str(), o)) return bad("usage: output usb|ble|both");
+    gSettings.output = o;
+    storeSaveOutput(o);
+    bleInit();
+    netApplyScreen();
+    ok(hk::outputName(o));
+  } else if (cmd == "ble") {
+    if (!g.bleOn) return bad("bluetooth is off: output ble or both first");
+    if (arg == "forget") { bleForgetAll(); return ok("bonds deleted"); }
+    long sec = 120;
+    if (arg.startsWith("pair")) {
+      String n = arg.substring(4);
+      n.trim();
+      if (n.length()) sec = n.toInt();
+      if (sec < 10 || sec > 600) return bad("seconds must be 10..600");
+      bleOpenPairing(sec * 1000UL);
+      return ok("pairing open");
+    }
+    bad("usage: ble pair [seconds] | ble forget");
   } else if (cmd == "cmd") {
     String reply;
     int code = runCommand(arg.c_str(), arg.length(), "serial", reply);

@@ -280,17 +280,17 @@ bool Executor::typeText(const std::string& s, std::string& err) {
     if (!asciiToKey(ch, u, shift)) { err = "unsupported character"; return false; }
     uint8_t keys[6] = {u, 0, 0, 0, 0, 0};
     uint8_t mods = shift ? MOD_LSHIFT : 0;
-    if (shift && !sink_.keyboard(mods, NOKEYS)) { err = "usb not ready"; return false; }
-    if (!sink_.keyboard(mods, keys)) { err = "usb not ready"; return false; }
+    if (shift && !sink_.keyboard(mods, NOKEYS)) { err = "output not ready"; return false; }
+    if (!sink_.keyboard(mods, keys)) { err = "output not ready"; return false; }
     if (!sleep(t_.keyDownMs)) { err = "paused"; return false; }
-    if (!sink_.keyboard(0, NOKEYS)) { err = "usb not ready"; return false; }
+    if (!sink_.keyboard(0, NOKEYS)) { err = "output not ready"; return false; }
     if (!sleep(t_.keyUpMs)) { err = "paused"; return false; }
   }
   return true;
 }
 
 bool Executor::step(const Action& a, std::string& err) {
-  const char* NR = "usb not ready";
+  const char* NR = "output not ready";
   switch (a.op) {
     case Op::Text:
       return typeText(a.text, err);

@@ -8,6 +8,7 @@
 #include "src/state.h"
 #include "src/store.h"
 #include "src/ui.h"
+#include "src/ble_hid.h"
 #include "src/usb_hid.h"
 
 Status g;
@@ -41,6 +42,7 @@ void setup() {
   g.tokenSet = gSettings.token.length() >= 16;
   uiInit();
   netInit();
+  bleInit();
   Serial.printf("[hidkvm] %s ready (reset reason %d)\n", FW_VERSION, g.resetReason);
   digitalWrite(PIN_LED, LOW);
 }
@@ -49,5 +51,6 @@ void loop() {
   netLoop();
   consoleLoop();
   usbPoll();
+  blePoll();
   delay(2);
 }

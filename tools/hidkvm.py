@@ -165,6 +165,10 @@ def main():
     p = sub.add_parser("shot"); p.add_argument("out", help="write the board's own display as BMP")
     p = sub.add_parser("show", help="put a screenshot of the target computer on the board's target page")
     p.add_argument("image"); p.add_argument("--stay", action="store_true", help="don't switch the display to it")
+    p = sub.add_parser("output", help="where reports go: usb, ble (Bluetooth) or both")
+    p.add_argument("to", choices=("usb", "ble", "both"))
+    p = sub.add_parser("ble", help="Bluetooth: open the pairing window, or forget every bond")
+    p.add_argument("action", choices=("pair", "forget")); p.add_argument("--seconds", type=int, default=120)
     p = sub.add_parser("look", help="screenshot the target with its own shortcut, fetch it over SSH, delete it there")
     p.add_argument("out"); p.add_argument("--ssh", required=True, metavar="USER@HOST", help="the target, over SSH")
     p.add_argument("--os", default="macos", choices=sorted(LOOK)); p.add_argument("--show", action="store_true",
@@ -182,6 +186,11 @@ def main():
         else:
             code, s = call("GET", "/api/status")
             r = s.get("pointer", s)
+    elif a.cmd == "output":
+        code, r = call("POST", "/api/config", {"output": a.to})
+    elif a.cmd == "ble":
+        body = {"pair": True, "seconds": a.seconds} if a.action == "pair" else {"forget": True}
+        code, r = call("POST", "/api/ble", body)
     elif a.cmd == "shot":
         code, b = call("GET", "/api/screen.bmp", raw=True)
         if code == 200:

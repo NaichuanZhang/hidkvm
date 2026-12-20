@@ -213,3 +213,20 @@ TEST(util_host_refused) {
   std::string longHost(100, 'a');
   CHECK(!hostAllowed(longHost.c_str(), "hidkvm"));
 }
+
+// ---------- output selection ----------
+
+TEST(util_output_parse) {
+  uint8_t o = 9;
+  CHECK(parseOutput("usb", o) && o == OUT_USB);
+  CHECK(parseOutput("ble", o) && o == OUT_BLE);
+  CHECK(parseOutput("both", o) && o == OUT_BOTH);
+  o = 7;
+  CHECK(!parseOutput("BLE", o) && o == 7);
+  CHECK(!parseOutput("", o));
+  CHECK(!parseOutput(nullptr, o));
+  CHECK(!strcmp(outputName(OUT_USB), "usb"));
+  CHECK(!strcmp(outputName(OUT_BLE), "ble"));
+  CHECK(!strcmp(outputName(OUT_BOTH), "both"));
+  CHECK(!strcmp(outputName(200), "usb"));
+}

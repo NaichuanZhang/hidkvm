@@ -1,0 +1,279 @@
+#include "ble_hid.h"
+#include <Arduino.h>
+#include <BLE.h>
+#include <hid/HIDTypes.h>
+#include <vector>
+#include "config.h"
+#include "state.h"
+#include "store.h"
+
+namespace {
+
+const uint8_t RID_KB = 1, RID_REL = 2, RID_ABS = 3, RID_CONSUMER = 4;
+
+// Hosts (iPadOS above all) cache this map per bond: changing it means "Forget This
+// Device" and pairing again. So the consumer collection is declared now, before it is used.
+// clang-format off
+const uint8_t REPORT_MAP[] = {
+  // Keyboard, report 1: modifiers, reserved, 6 keys
+  USAGE_PAGE(1), 0x01, USAGE(1), 0x06, COLLECTION(1), 0x01,
+    REPORT_ID(1), RID_KB,
+    USAGE_PAGE(1), 0x07, USAGE_MINIMUM(1), 0xE0, USAGE_MAXIMUM(1), 0xE7,
+    LOGICAL_MINIMUM(1), 0x00, LOGICAL_MAXIMUM(1), 0x01,
+    REPORT_SIZE(1), 0x01, REPORT_COUNT(1), 0x08, HIDINPUT(1), 0x02,
+    REPORT_COUNT(1), 0x01, REPORT_SIZE(1), 0x08, HIDINPUT(1), 0x01,
+    // LEDs (host -> board): num, caps, scroll, compose, kana + 3 bits padding
+    REPORT_COUNT(1), 0x05, REPORT_SIZE(1), 0x01,
+    USAGE_PAGE(1), 0x08, USAGE_MINIMUM(1), 0x01, USAGE_MAXIMUM(1), 0x05,
+    HIDOUTPUT(1), 0x02,
+    REPORT_COUNT(1), 0x01, REPORT_SIZE(1), 0x03, HIDOUTPUT(1), 0x01,
+    REPORT_COUNT(1), 0x06, REPORT_SIZE(1), 0x08,
+    LOGICAL_MINIMUM(1), 0x00, LOGICAL_MAXIMUM(1), 0xE7,
+    USAGE_PAGE(1), 0x07, USAGE_MINIMUM(1), 0x00, USAGE_MAXIMUM(1), 0xE7,
+    HIDINPUT(1), 0x00,
+  END_COLLECTION(0),
+
+  // Relative mouse, report 2: 5 buttons, x, y, wheel. Buttons live only here (see
+  // HidSink::mouseAbs), exactly like the USB side.
+  USAGE_PAGE(1), 0x01, USAGE(1), 0x02, COLLECTION(1), 0x01,
+    REPORT_ID(1), RID_REL,
+    USAGE(1), 0x01, COLLECTION(1), 0x00,
+      USAGE_PAGE(1), 0x09, USAGE_MINIMUM(1), 0x01, USAGE_MAXIMUM(1), 0x05,
+      LOGICAL_MINIMUM(1), 0x00, LOGICAL_MAXIMUM(1), 0x01,
+      REPORT_SIZE(1), 0x01, REPORT_COUNT(1), 0x05, HIDINPUT(1), 0x02,
+      REPORT_SIZE(1), 0x03, REPORT_COUNT(1), 0x01, HIDINPUT(1), 0x01,
+      USAGE_PAGE(1), 0x01, USAGE(1), 0x30, USAGE(1), 0x31, USAGE(1), 0x38,
+      LOGICAL_MINIMUM(1), 0x81, LOGICAL_MAXIMUM(1), 0x7F,
+      REPORT_SIZE(1), 0x08, REPORT_COUNT(1), 0x03, HIDINPUT(1), 0x06,
+    END_COLLECTION(0),
+  END_COLLECTION(0),
+
+  // Absolute pointer, report 3: x, y in 0..32767, position only
+  USAGE_PAGE(1), 0x01, USAGE(1), 0x02, COLLECTION(1), 0x01,
+    REPORT_ID(1), RID_ABS,
+    USAGE(1), 0x01, COLLECTION(1), 0x00,
+      USAGE_PAGE(1), 0x01, USAGE(1), 0x30, USAGE(1), 0x31,
+      LOGICAL_MINIMUM(1), 0x00, LOGICAL_MAXIMUM(2), 0xFF, 0x7F,
+      REPORT_SIZE(1), 0x10, REPORT_COUNT(1), 0x02, HIDINPUT(1), 0x02,
+    END_COLLECTION(0),
+  END_COLLECTION(0),
+
+  // Consumer control, report 4: one 16-bit usage (Home 0x223, volume, brightness...)
+  USAGE_PAGE(1), 0x0C, USAGE(1), 0x01, COLLECTION(1), 0x01,
+    REPORT_ID(1), RID_CONSUMER,
+    LOGICAL_MINIMUM(1), 0x00, LOGICAL_MAXIMUM(2), 0xFF, 0x03,
+    USAGE_MINIMUM(1), 0x00, USAGE_MAXIMUM(2), 0xFF, 0x03,
+    REPORT_SIZE(1), 0x10, REPORT_COUNT(1), 0x01, HIDINPUT(1), 0x00,
+  END_COLLECTION(0),
+};
+// clang-format on
+
+struct __attribute__((packed)) KbReport { uint8_t mods, reserved, keys[6]; };
+struct __attribute__((packed)) RelReport { uint8_t buttons; int8_t x, y, wheel; };
+struct __attribute__((packed)) AbsReport { uint16_t x, y; };
+
+BLEServer server;
+BLECharacteristic inKb, inRel, inAbs, inConsumer, outLeds;
+std::vector<BTAddress> known;  // bonds we accepted; anything else is dropped
+
+volatile uint16_t connHandle = 0xFFFF;
+volatile uint32_t connectedAtMs = 0;
+volatile bool dropPending = false;
+volatile bool securePending = false;  // ask the host to encrypt (HID needs it; macOS waits for us)
+volatile bool kbHeld = false, btnHeld = false, releaseStale = false;
+bool advertising = false;
+
+bool isKnown(const BTAddress& a) {
+  for (auto& k : known)
+    if (k == a) return true;
+  return false;
+}
+
+void refreshBonds() {
+  g.bleBonds = (uint8_t)BLE.getSecurity().getBondedDevices().size();
+}
+
+bool pairingOpen() { return g.blePairUntilMs && (int32_t)(g.blePairUntilMs - millis()) > 0; }
+
+void updateAdvertising() {
+  // Advertise only when someone may connect: a bonded host coming back, or a new one
+  // during the pairing window. With no bonds and the window closed the radio stays quiet.
+  bool want = g.bleOn && !g.bleConnected && (g.bleBonds > 0 || pairingOpen());
+  if (want == advertising) return;
+  if (want) BLE.startAdvertising(); else BLE.stopAdvertising();
+  advertising = want;
+}
+
+bool send(BLECharacteristic& c, const void* data, size_t len) {
+  if (!bleReady()) { if (g.bleConnected) g.bleErrors++; return false; }
+  BTStatus st = c.notify(connHandle, (const uint8_t*)data, len);
+  if (!st) { g.bleErrors++; return false; }
+  g.bleReports++;
+  g.lastActivityMs = millis();
+  return true;
+}
+
+}  // namespace
+
+bool bleReady() { return g.bleOn && g.bleConnected && g.bleSecure && connHandle != 0xFFFF; }
+
+void bleInit() {
+  if (g.bleOn || gSettings.output == hk::OUT_USB) return;
+  BTStatus st = BLE.begin(BLE_NAME);
+  if (!st) {
+    setError("bluetooth init failed");
+    Serial.printf("[ble] init failed: %s\n", st.toString());
+    return;
+  }
+  BLESecurity sec = BLE.getSecurity();
+  // Just Works: the board has no keypad to enter a passkey. The pairing window (and
+  // dropping bonds made outside it) is what keeps strangers out.
+  sec.setIOCapability(BLEIOCapability::NoInputNoOutput);
+  sec.setAuthenticationMode(true, false, true);  // bond, no MITM, LE Secure Connections
+  sec.onAuthenticationComplete([](const BLEConnInfo& c, bool ok) {
+    Serial.printf("[ble] auth %s peer=%s bonded=%d enc=%d\n", ok ? "ok" : "failed",
+                  c.getIdAddress().toString().c_str(), (int)c.isBonded(), (int)c.isEncrypted());
+    if (!ok) {
+      // macOS sometimes re-runs security on a link that is already encrypted with our
+      // bond, and that second round can "fail" while the link stays fine. Only a link
+      // that never got secure is dropped.
+      if (!g.bleSecure) dropPending = true;
+      return;
+    }
+    BTAddress id = c.getIdAddress();
+    if (isKnown(id) || pairingOpen()) {
+      if (!isKnown(id)) known.push_back(id);
+      g.bleSecure = true;
+      hk::copyStr(g.blePeer, sizeof g.blePeer, id.toString().c_str());
+      g.blePairUntilMs = 0;  // one new host per window
+    } else {
+      BLE.getSecurity().deleteBond(id);
+      g.bleRejected++;
+      dropPending = true;
+    }
+  });
+
+  server = BLE.createServer();
+  server.advertiseOnDisconnect(false);
+  server.onConnect([](BLEServer& s, const BLEConnInfo& c) {
+    Serial.printf("[ble] connect %s\n", c.getAddress().toString().c_str());
+    if (g.bleConnected) { s.disconnect(c.getHandle()); return; }  // one host at a time
+    connHandle = c.getHandle();
+    connectedAtMs = millis();
+    g.bleConnected = true;
+    g.bleSecure = false;
+    securePending = true;
+    advertising = false;  // the stack stops advertising on connect
+  });
+  server.onDisconnect([](BLEServer&, const BLEConnInfo& c, uint8_t reason) {
+    if (c.getHandle() != connHandle) return;
+    Serial.printf("[ble] disconnect reason 0x%02x\n", reason);
+    g.bleDrops++;
+    g.bleLastReason = reason;
+    connHandle = 0xFFFF;
+    g.bleConnected = false;
+    g.bleSecure = false;
+    hk::copyStr(g.blePeer, sizeof g.blePeer, "-");
+  });
+
+  BLEHIDDevice hid(server);
+  hid.manufacturer("hidkvm");
+  hid.pnp(0x02, 0x303A, 0x4001, 0x0100);  // USB-IF vendor id source, Espressif VID
+  hid.hidInfo(0x00, 0x02);                // normally connectable
+  hid.reportMap(REPORT_MAP, sizeof(REPORT_MAP));
+  hid.setBatteryLevel(100);
+  inKb = hid.inputReport(RID_KB);
+  inRel = hid.inputReport(RID_REL);
+  inAbs = hid.inputReport(RID_ABS);
+  inConsumer = hid.inputReport(RID_CONSUMER);
+  outLeds = hid.outputReport(RID_KB);
+  outLeds.onWrite([](BLECharacteristic& c, const BLEConnInfo&) {
+    size_t n = 0;
+    const uint8_t* v = c.getValue(&n);
+    if (n >= 1 && gSettings.output != hk::OUT_USB) g.leds = v[0];
+  });
+  server.start();
+
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.setAppearance(0x03C0);  // HID generic
+  adv.addServiceUUID(BLEUUID((uint16_t)0x1812));
+  adv.setScanResponse(true);
+
+  for (auto& a : BLE.getSecurity().getBondedDevices()) known.push_back(a);
+  g.bleOn = true;
+  refreshBonds();
+  updateAdvertising();
+  Serial.printf("[ble] up as %s, %u bond(s)\n", BLE_NAME, (unsigned)g.bleBonds);
+}
+
+void blePoll() {
+  if (!g.bleOn) return;
+  // A connection that never authenticates would hold the only slot; drop it.
+  if (g.bleConnected && !g.bleSecure && millis() - connectedAtMs > 15000) dropPending = true;
+  if (securePending && g.bleConnected && millis() - connectedAtMs > 300) {
+    securePending = false;
+    BTStatus st = BLE.getSecurity().startSecurity(connHandle);
+    if (!st) Serial.printf("[ble] startSecurity: %s\n", st.toString());
+  }
+  if (dropPending) {
+    dropPending = false;
+    if (connHandle != 0xFFFF) server.disconnect(connHandle);
+  }
+  if (g.blePairUntilMs && !pairingOpen()) g.blePairUntilMs = 0;
+  if (releaseStale && bleReady()) {
+    bool ok = true;
+    if (kbHeld) { KbReport r = {}; if (send(inKb, &r, sizeof r)) kbHeld = false; else ok = false; }
+    if (btnHeld) { RelReport r = {}; if (send(inRel, &r, sizeof r)) btnHeld = false; else ok = false; }
+    if (ok) releaseStale = false;
+  }
+  static uint32_t lastBondCheck = 0;
+  if (millis() - lastBondCheck > 2000) { lastBondCheck = millis(); refreshBonds(); }
+  updateAdvertising();
+}
+
+void bleOpenPairing(uint32_t ms) {
+  if (!g.bleOn) return;
+  g.blePairUntilMs = millis() + ms;
+  if (!g.blePairUntilMs) g.blePairUntilMs = 1;
+  updateAdvertising();
+}
+
+void bleForgetAll() {
+  if (!g.bleOn) return;
+  if (connHandle != 0xFFFF) server.disconnect(connHandle);
+  BLE.getSecurity().deleteAllBonds();
+  known.clear();
+  refreshBonds();
+}
+
+bool BleSink::keyboard(uint8_t mods, const uint8_t keys[6]) {
+  KbReport r;
+  r.mods = mods;
+  r.reserved = 0;
+  memcpy(r.keys, keys, 6);
+  bool ok = send(inKb, &r, sizeof r);
+  if (ok) {
+    kbHeld = mods != 0;
+    for (int i = 0; i < 6; i++) kbHeld = kbHeld || keys[i];
+  } else releaseStale = true;
+  return ok;
+}
+
+bool BleSink::mouseAbs(uint16_t x, uint16_t y) {
+  AbsReport r = {x, y};
+  bool ok = send(inAbs, &r, sizeof r);
+  if (ok) { g.hasAbs = true; g.absX = x; g.absY = y; }
+  return ok;
+}
+
+bool BleSink::mouseRel(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
+  RelReport r = {buttons, dx, dy, wheel};
+  bool ok = send(inRel, &r, sizeof r);
+  if (ok) { btnHeld = buttons != 0; if (dx || dy) g.hasAbs = false; }
+  else releaseStale = true;
+  return ok;
+}
+
+void BleSink::sleepMs(uint32_t ms) { delay(ms); }
+
+bool BleSink::cancelled() { return g.paused; }

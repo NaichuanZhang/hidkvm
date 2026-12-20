@@ -8,7 +8,7 @@ Guidance for AI agents (and humans) working on this repo, and for agents that
 ## Principles
 
 - Do the direct thing. Fewest moving parts, fewest layers, fewest files touched.
-- No speculative features. v1 is USB only; Bluetooth, OTA and multi-board are later.
+- No speculative features. OTA and multi-board are later.
 - Every behaviour change comes with a test: host unit test for `src/core`, and a
   case in `tools/hil_test.py` when it touches real USB.
 - Secrets (Wi-Fi password, API token) never go into source, build flags, logs or
@@ -61,6 +61,13 @@ reach the desktop. Run it before every merge that changes firmware.
 - In Tk, `<Tab>` is eaten by focus traversal before `bind_all` handlers run, so the
   macOS probe binds it on the window. A missing key in a probe log can be the probe.
 - macOS hot corners: never park the pointer in a screen corner.
+- Bluetooth: hosts cache the report map per bond. Change it and the host keeps the old
+  one (and drops the link now and then) until it forgets the device and pairs again,
+  so add collections before the first pairing, not after.
+- Bluetooth: macOS sometimes re-runs security on a link that is already encrypted, and
+  that round can "fail". Only drop a link that never became secure.
+- Bluetooth: with `output both` and the board's USB in the same computer, every key
+  arrives twice. Pick `ble` when the target is paired.
 - The kernel only reports an absolute axis that changed. Tests read the final
   `absinfo` value instead of counting events.
 

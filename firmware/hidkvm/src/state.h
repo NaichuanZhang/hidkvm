@@ -11,6 +11,15 @@ struct Status {
   volatile uint8_t hidProtocol = 1;  // 0 = boot (BIOS), 1 = report (OS)
   volatile uint8_t leds = 0;         // bit0 num, bit1 caps, bit2 scroll
   volatile uint32_t kbReports = 0, mouseReports = 0, droppedBoot = 0, usbErrors = 0;
+  // Bluetooth LE HID
+  volatile bool bleOn = false;         // stack started (output is ble or both)
+  volatile bool bleConnected = false;  // a central is connected
+  volatile bool bleSecure = false;     // ...and the link is encrypted with a bond we accept
+  char blePeer[18] = "-";
+  volatile uint8_t bleBonds = 0;
+  volatile uint32_t blePairUntilMs = 0;  // pairing window end (0 = closed)
+  volatile uint32_t bleReports = 0, bleErrors = 0, bleRejected = 0, bleDrops = 0;
+  volatile uint8_t bleLastReason = 0;  // HCI reason of the last disconnect
   // Network
   char ssid[33] = {0};
   char ip[16] = "0.0.0.0";

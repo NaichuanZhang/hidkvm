@@ -476,14 +476,14 @@ TEST(exec_usb_not_ready_keyboard) {
   Executor ex(s, Screen());
   RunResult rr = ex.run(P("{\"steps\":[{\"op\":\"wait\",\"ms\":1},{\"op\":\"type\",\"text\":\"a\"}]}"));
   CHECK(!rr.ok);
-  CHECK(rr.err.find("usb not ready") != std::string::npos);
+  CHECK(rr.err.find("output not ready") != std::string::npos);
   CHECK(rr.err.find("step 1") != std::string::npos);
   CHECK_EQ(rr.done, size_t(1));
   FakeSink s2; s2.failKbd = true;
   Executor ex2(s2, Screen());
   rr = ex2.run(P("{\"op\":\"key\",\"keys\":\"ctrl+c\"}"));
   CHECK(!rr.ok);
-  CHECK(rr.err.find("usb not ready") != std::string::npos);
+  CHECK(rr.err.find("output not ready") != std::string::npos);
 }
 
 TEST(exec_usb_not_ready_mouse) {
@@ -491,22 +491,22 @@ TEST(exec_usb_not_ready_mouse) {
   Executor ex(s, Screen());
   RunResult rr = ex.run(P("{\"op\":\"click\",\"x\":1,\"y\":1}"));
   CHECK(!rr.ok);
-  CHECK(rr.err.find("usb not ready") != std::string::npos);
+  CHECK(rr.err.find("output not ready") != std::string::npos);
   FakeSink s4; s4.failRel = true;  // position works, button press does not
   Executor ex4(s4, Screen());
   rr = ex4.run(P("{\"op\":\"click\",\"x\":1,\"y\":1}"));
   CHECK(!rr.ok);
-  CHECK(rr.err.find("usb not ready") != std::string::npos);
+  CHECK(rr.err.find("output not ready") != std::string::npos);
   FakeSink s2; s2.failRel = true;
   Executor ex2(s2, Screen());
   rr = ex2.run(P("{\"op\":\"scroll\",\"dy\":2}"));
   CHECK(!rr.ok);
-  CHECK(rr.err.find("usb not ready") != std::string::npos);
+  CHECK(rr.err.find("output not ready") != std::string::npos);
   FakeSink s3; s3.failRel = true;
   Executor ex3(s3, Screen());
   rr = ex3.run(P("{\"op\":\"moverel\",\"dx\":2}"));
   CHECK(!rr.ok);
-  CHECK(rr.err.find("usb not ready") != std::string::npos);
+  CHECK(rr.err.find("output not ready") != std::string::npos);
 }
 
 // ---------- done count ----------

@@ -6,8 +6,9 @@
 struct Settings {
   String ssid, psk, token;
   int32_t screenW = 1920, screenH = 1080;
-  bool open = false;
-  bool invertScroll = false;  // macOS natural scrolling  // no token required (LAN/tailnet-only use); set over USB serial
+  bool open = false;          // no token required (LAN/tailnet-only use); set over USB serial
+  bool invertScroll = false;  // macOS natural scrolling
+  uint8_t output = 0;         // hk::Output: 0 usb, 1 ble, 2 both
 };
 
 extern Settings gSettings;
@@ -18,4 +19,5 @@ void storeSaveToken(const String& token);
 void storeSaveScreen(int32_t w, int32_t h);
 void storeSaveOpen(bool open);
 void storeSaveInvertScroll(bool on);
+void storeSaveOutput(uint8_t out);
 void storeErase();

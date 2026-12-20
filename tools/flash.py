@@ -68,15 +68,19 @@ def main():
             s = serial.Serial(app.device, 1200)
             time.sleep(0.2)
             s.close()
-        except serial.SerialException:
+        except Exception:  # macOS raises OSError or termios.error as the port vanishes
             pass  # the port can vanish while closing; that is the reboot
         rom = wait_for(is_rom, 15, "the ROM bootloader port")
     print(f"bootloader on {rom.device}")
     time.sleep(0.5)
     offset = "0x0" if a.merged else "0x10000"
-    cmd = esptool_cmd() + ["--chip", "esp32s3", "--port", rom.device, "-b", a.baud,
-                           "--before", "no-reset", "--after", "watchdog-reset",
-                           "write-flash", "-z", offset, a.image]
+    tool = esptool_cmd()
+    v = subprocess.run(tool + ["version"], capture_output=True, text=True).stdout.strip().splitlines()
+    # esptool 5 spells options with dashes; 4.x only accepts underscores
+    dash = (lambda s: s) if v and not v[-1].startswith(("2.", "3.", "4.")) else (lambda s: s.replace("-", "_"))
+    cmd = tool + ["--chip", "esp32s3", "--port", rom.device, "-b", a.baud,
+                  "--before", dash("no-reset"), "--after", dash("watchdog-reset"),
+                  dash("write-flash"), "-z", offset, a.image]
     print(" ".join(cmd))
     r = subprocess.run(cmd)
     if r.returncode:

@@ -1,6 +1,7 @@
 # Roadmap
 
-Linux (v0.3) and macOS (v0.4) are tested end to end with their own
+Linux (v0.3) and macOS (v0.4) are tested end to end, and Bluetooth LE HID (v0.5) passes
+the macOS suite over Bluetooth only. iPadOS is in progress, with their own
 hardware-in-the-loop suites. Windows, Android and iOS are next. Every open item below
 is a plan, not a claim: each lands with a hardware test on
 the real OS before it is called supported.
@@ -28,9 +29,10 @@ the real OS before it is called supported.
 4. **Relative-pointer homing.** For iOS (and any host without absolute support):
    push to the top-left corner with large relative moves, then step to the target, and
    verify against a screenshot. Calibrate the host's acceleration once per profile.
-5. **Bluetooth LE HID** (the ESP32-S3 has BLE, not Classic): keyboard, mouse and
-   consumer control as a second link, selectable per target, with pairing shown on the
-   display. Needed for phones without a spare port, and for iOS.
+5. **Bluetooth LE HID** — done in v0.5: keyboard, both pointers, LEDs and a declared
+   consumer collection, `output usb|ble|both`, a pairing window, bonds made outside it
+   rejected, pairing state on the USB page. Still open: a `consumer` step (Home,
+   volume, brightness), and the rejection path tested against a second real host.
 6. **Eyes per OS.** `tools/grab_*` helpers for macOS, Windows (scheduled task in the
    user session) and Android (adb); for iOS, a documented camera or mirroring path.
 7. **Layouts.** Non-US keyboard layouts, starting with the ones the targets use.

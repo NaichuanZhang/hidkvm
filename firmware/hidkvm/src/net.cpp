@@ -10,12 +10,39 @@
 #include "state.h"
 #include "store.h"
 #include "ui.h"
+#include "ble_hid.h"
 #include "usb_hid.h"
 
 namespace {
 
 WebServer server(HTTP_PORT);
-UsbSink sink;
+UsbSink usbSink;
+BleSink bleSink;
+
+// Sends each report to the outputs selected by gSettings.output, read per report so a
+// change applies to the next step. With both, a step counts as done if either took it.
+class RouteSink : public hk::HidSink {
+ public:
+  bool keyboard(uint8_t mods, const uint8_t keys[6]) override {
+    bool a = usb() && usbSink.keyboard(mods, keys), b = ble() && bleSink.keyboard(mods, keys);
+    return a || b;
+  }
+  bool mouseAbs(uint16_t x, uint16_t y) override {
+    bool a = usb() && usbSink.mouseAbs(x, y), b = ble() && bleSink.mouseAbs(x, y);
+    return a || b;
+  }
+  bool mouseRel(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) override {
+    bool a = usb() && usbSink.mouseRel(buttons, dx, dy, wheel), b = ble() && bleSink.mouseRel(buttons, dx, dy, wheel);
+    return a || b;
+  }
+  void sleepMs(uint32_t ms) override { delay(ms); }
+  bool cancelled() override { return g.paused; }
+
+ private:
+  static bool usb() { return gSettings.output != hk::OUT_BLE; }
+  static bool ble() { return gSettings.output != hk::OUT_USB; }
+};
+RouteSink sink;
 hk::Executor* exec = nullptr;
 hk::RateLimit cmdLimit(5.0f, 15.0f);    // requests per second, burst (one request can hold 64 steps)
 hk::RateLimit authLimit(0.2f, 5.0f);    // failed logins: 5, then one per 5 s
@@ -87,6 +114,20 @@ void handleStatus() {
   u["mouse_reports"] = g.mouseReports;
   u["dropped_in_boot"] = g.droppedBoot;
   u["errors"] = g.usbErrors;
+  d["output"] = hk::outputName(gSettings.output);
+  JsonObject b = d["ble"].to<JsonObject>();
+  b["on"] = (bool)g.bleOn;
+  b["connected"] = (bool)g.bleConnected;
+  b["secure"] = (bool)g.bleSecure;
+  b["ready"] = bleReady();
+  b["peer"] = g.blePeer;
+  b["bonds"] = g.bleBonds;
+  b["pairing_s"] = g.blePairUntilMs ? (long)((int32_t)(g.blePairUntilMs - millis()) / 1000) : 0;
+  b["reports"] = g.bleReports;
+  b["errors"] = g.bleErrors;
+  b["rejected"] = g.bleRejected;
+  b["disconnects"] = g.bleDrops;
+  b["last_reason"] = g.bleLastReason;
   JsonObject n = d["net"].to<JsonObject>();
   n["ssid"] = g.ssid;
   n["ip"] = g.ip;
@@ -181,8 +222,21 @@ void handleConfig() {
     storeSaveInvertScroll(gSettings.invertScroll);
     netApplyScreen();
   }
+  if (!in["output"].isNull()) {
+    uint8_t o;
+    if (!in["output"].is<const char*>() || !hk::parseOutput(in["output"].as<const char*>(), o)) {
+      sendErr(400, "output must be usb, ble or both");
+      return;
+    }
+    if (exec) exec->releaseAll();  // nothing left held on the output being dropped
+    gSettings.output = o;
+    storeSaveOutput(o);
+    bleInit();
+    netApplyScreen();
+  }
   JsonDocument d;
   d["ok"] = true;
+  d["output"] = hk::outputName(gSettings.output);
   d["screen_w"] = g.screen.w;
   d["screen_h"] = g.screen.h;
   d["scroll_invert"] = gSettings.invertScroll;
@@ -194,6 +248,27 @@ void handleFlashMode() {
   logAction("api", "flashmode", true, 0);
   server.send(200, "application/json", "{\"ok\":true,\"rebooting\":\"bootloader\"}");
   flashPending = true;
+}
+
+// POST /api/ble {"pair":true,"seconds":120} opens the pairing window; {"forget":true}
+// drops every bond (hosts then need "Forget This Device" too).
+void handleBle() {
+  if (!authed()) return;
+  JsonDocument in;
+  if (deserializeJson(in, server.arg("plain"))) { sendErr(400, "invalid JSON"); return; }
+  if (!g.bleOn) { sendErr(409, "bluetooth is off: set output to ble or both first"); return; }
+  if (in["forget"] | false) { bleForgetAll(); logAction("api", "ble forget", true, 0); }
+  if (in["pair"] | false) {
+    long sec = in["seconds"] | 120L;
+    if (sec < 10 || sec > 600) { sendErr(400, "seconds must be 10..600"); return; }
+    bleOpenPairing(sec * 1000UL);
+    logAction("api", "ble pair", true, 0);
+  }
+  JsonDocument d;
+  d["ok"] = true;
+  d["bonds"] = g.bleBonds;
+  d["pairing_s"] = g.blePairUntilMs ? (long)((int32_t)(g.blePairUntilMs - millis()) / 1000) : 0;
+  sendJson(200, d);
 }
 
 void handleReboot() {
@@ -338,7 +413,11 @@ void netApplyScreen() {
   delete exec;
   hk::Host host;
   host.invertScroll = gSettings.invertScroll;
-  exec = new hk::Executor(sink, g.screen, hk::Timing(), host);
+  hk::Timing t;
+  // A BLE connection event comes every 15-30 ms, so two notches 20 ms apart can land in
+  // one event and macOS merges them into one accelerated scroll. Space them out.
+  if (gSettings.output != hk::OUT_USB) t.scrollGapMs = 45;
+  exec = new hk::Executor(sink, g.screen, t, host);
 }
 
 void netInit() {
@@ -369,6 +448,7 @@ void netInit() {
   server.on("/api/config", HTTP_POST, handleConfig);
   server.on("/api/flashmode", HTTP_POST, handleFlashMode);
   server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/ble", HTTP_POST, handleBle);
   server.on("/api/screen.bmp", HTTP_GET, handleScreen);
   server.on("/api/target", HTTP_POST, handleTarget, handleTargetRaw);
   server.onNotFound([] { sendErr(404, "not found"); });

@@ -1,7 +1,7 @@
 # hidkvm
 
 An ESP32-S3 board that plugs into a computer as a **real USB keyboard and mouse**
-and takes commands over the **LAN**: type, press shortcuts, move and click at exact
+(or pairs with it as a **Bluetooth LE** keyboard and mouse) and takes commands over the **LAN**: type, press shortcuts, move and click at exact
 screen coordinates. The computer needs no software, drivers or permissions. The keyboard
 speaks the BIOS boot protocol, so it is meant to work in BIOS/UEFI setup too
 (implemented; not yet verified on real firmware).
@@ -11,11 +11,11 @@ request with the steps to perform. A round touchscreen shows everything you need
 debug it, and the BOOT button is a physical kill switch.
 
 ```
- agent / script ──HTTP (LAN)──▶  hidkvm board  ──USB HID──▶  target computer
-                                  (this repo)         (sees a keyboard + mouse)
+ agent / script ──HTTP (LAN)──▶  hidkvm board  ──USB HID or BLE HID──▶  target computer
+                                  (this repo)                   (sees a keyboard + mouse)
 ```
 
-Status: USB only. Tested on a Waveshare ESP32-S3-Touch-AMOLED-1.43C against
+Status: USB and Bluetooth LE. Tested on a Waveshare ESP32-S3-Touch-AMOLED-1.43C against
 Ubuntu 26.04 (GNOME, including the login screen) and macOS 27 (Apple silicon), each
 with its own hardware-in-the-loop suite. Windows, Android and iOS are next
 ([ROADMAP.md](ROADMAP.md)).
@@ -24,6 +24,9 @@ with its own hardware-in-the-loop suite. Windows, Android and iOS are next
 
 - **USB HID**: boot-protocol keyboard (BIOS-compatible), relative mouse with 5
   buttons and wheel, absolute pointer (0..32767, position-only) for pixel-exact moves.
+- **Bluetooth LE HID** (v0.5): the same keyboard, mouse and absolute pointer plus
+  consumer keys over BLE, so the target's USB port stays free (an iPad's USB-C can then
+  carry screenshots). Pairing only inside a window you open; one host at a time.
 - **HTTP API** on port 80 with a bearer token (or `auth off` for a trusted LAN);
   mDNS name `hidkvm.local`.
 - **Steps**: up to 64 actions per request (`type`, `key`, `move`, `moverel`,
@@ -116,7 +119,8 @@ All `/api/*` routes need `Authorization: Bearer <token>` (unless the board is se
 | POST | `/api/cmd` | run one step or `{"steps":[...]}` |
 | GET | `/api/log` | last 16 commands (typed text masked) |
 | POST | `/api/pause`, `/api/resume` | kill switch (also the BOOT button) |
-| POST | `/api/config` | `{"screen_w":1920,"screen_h":1080}` |
+| POST | `/api/config` | `{"screen_w":1920,"screen_h":1080}`, `{"output":"usb\|ble\|both"}` |
+| POST | `/api/ble` | `{"pair":true,"seconds":120}` opens the pairing window; `{"forget":true}` drops every bond |
 | GET | `/api/screen.bmp` | the board's own display |
 | POST | `/api/target` | screenshot for the target page (see below) |
 | POST | `/api/flashmode`, `/api/reboot` | reboot into the USB bootloader / the app |
@@ -150,6 +154,34 @@ as a single notch.
 
 `/api/config` also takes `"scroll_invert": true|false` (stored): flip the wheel so
 `+dy` keeps meaning "show what is above" on a Mac with natural scrolling.
+
+## Bluetooth
+
+The board is always a USB device (that is also its serial console and its flashing
+port), and can additionally be a Bluetooth LE HID peripheral named `hidkvm`.
+`output` picks where reports go: `usb` (default), `ble`, or `both`. Use `ble` when the
+target is paired over Bluetooth and the board's USB is only power, or plugged into the
+same computer (otherwise every key arrives twice).
+
+```
+hidkvm.py output ble          # starts Bluetooth (stored; survives reboots)
+hidkvm.py ble pair            # opens the pairing window for 120 s (--seconds 10..600)
+# on the target: Bluetooth settings, "hidkvm", Connect
+hidkvm.py status              # ble.ready: true once the link is bonded and encrypted
+```
+
+Pairing is Just Works (the board has no keypad) with LE Secure Connections and bonding.
+What keeps strangers out is the window: outside it the board accepts only hosts it
+already bonded with. A host that pairs while it is closed is disconnected and its bond
+deleted (`ble.rejected` counts them), and with no bonds and no window the board does
+not advertise at all. One host at a time; a second connection is dropped.
+Console equivalents: `output ble`, `ble pair [seconds]`, `ble forget`.
+
+- Hosts cache the HID report map per bond. After a firmware update that changes it,
+  "Forget This Device" on the host and `ble forget` on the board, then pair again.
+- Scroll notches are 45 ms apart over Bluetooth (20 ms over USB): a connection event
+  every 15-30 ms would otherwise merge two notches into one accelerated scroll.
+- The board's status shows `ble.disconnects` and the HCI reason of the last one.
 
 ## Platform notes
 
@@ -243,7 +275,7 @@ network where that is acceptable.
 
 ## Limits
 
-- USB only (no Bluetooth yet).
+- Bluetooth is LE only (the ESP32-S3 has no Classic Bluetooth), tested against macOS.
 - Tested on Linux and macOS only.
 - In BIOS boot protocol only the keyboard is active (pointer reports are dropped).
   Not yet verified against real BIOS/UEFI firmware.
@@ -252,7 +284,7 @@ network where that is acceptable.
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md): macOS, Windows, Android and iOS targets, Bluetooth HID.
+See [ROADMAP.md](ROADMAP.md): Windows, Android and iOS/iPadOS targets.
 
 ## License
 

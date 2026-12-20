@@ -112,4 +112,20 @@ inline void copyStr(char* dst, size_t cap, const char* src) {
   dst[n] = 0;
 }
 
+// Where HID reports go. Usb = the cable to the target; Ble = Bluetooth LE HID, which
+// leaves the target's port free (iPad: its USB-C then carries screenshots); Both = each.
+enum Output : uint8_t { OUT_USB = 0, OUT_BLE = 1, OUT_BOTH = 2 };
+
+inline const char* outputName(uint8_t o) {
+  return o == OUT_BLE ? "ble" : o == OUT_BOTH ? "both" : "usb";
+}
+
+inline bool parseOutput(const char* s, uint8_t& out) {
+  if (!s) return false;
+  if (!strcmp(s, "usb")) { out = OUT_USB; return true; }
+  if (!strcmp(s, "ble")) { out = OUT_BLE; return true; }
+  if (!strcmp(s, "both")) { out = OUT_BOTH; return true; }
+  return false;
+}
+
 }  // namespace hk

@@ -13,6 +13,8 @@ void storeLoad(Settings& s) {
   s.screenH = p.getInt("sh", 1080);
   s.open = p.getBool("open", false);
   s.invertScroll = p.getBool("inv", false);
+  s.output = p.getUChar("out", 0);
+  if (s.output > 2) s.output = 0;
   p.end();
 }
 
@@ -50,6 +52,13 @@ void storeSaveInvertScroll(bool on) {
   Preferences p;
   p.begin(NS, false);
   p.putBool("inv", on);
+  p.end();
+}
+
+void storeSaveOutput(uint8_t out) {
+  Preferences p;
+  p.begin(NS, false);
+  p.putUChar("out", out);
   p.end();
 }
 

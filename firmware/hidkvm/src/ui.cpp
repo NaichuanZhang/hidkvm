@@ -206,7 +206,11 @@ void pageUsb() {
   y = row(y, "bootdrp", b);
   snprintf(b, sizeof b, "%lu", (unsigned long)g.usbErrors);
   y = row(y, "errors", b, g.usbErrors ? C_WARN : C_FG);
-  row(y, "devices", "kbd+mouse+abs+cdc");
+  y = row(y, "output", hk::outputName(gSettings.output), gSettings.output == hk::OUT_USB ? C_FG : C_OK);
+  if (g.blePairUntilMs) snprintf(b, sizeof b, "PAIRING %lds", (long)((int32_t)(g.blePairUntilMs - millis()) / 1000));
+  else snprintf(b, sizeof b, "%s %u bond", !g.bleOn ? "off" : g.bleSecure ? "linked" : g.bleConnected ? "auth.." : "idle",
+                (unsigned)g.bleBonds);
+  row(y, "ble", b, g.blePairUntilMs ? C_WARN : g.bleSecure ? C_OK : C_FG);
 }
 
 void pageActivity() {
