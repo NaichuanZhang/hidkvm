@@ -75,8 +75,10 @@ reach the desktop. Run it before every merge that changes firmware.
    `hidkvm.py screen --size WxH`. Multi-monitor: the absolute range spans the
    whole desktop bounding box.
 4. Text is US layout ASCII only. Use `key` for shortcuts (`cmd+space`, `ctrl+alt+t`).
-5. Clean up after yourself: delete every screenshot you took once you have read it,
-   on the target (a macOS cmd+shift+3 lands on the Desktop), on any relay host and
-   locally. Never loop a screenshot shortcut without deleting what it made.
+5. Clean up after yourself: once you have the image, `rm` the screenshot file, on the
+   target (a macOS cmd+shift+3 lands on the Desktop), on any relay host and locally.
+   Delete from the command line (over SSH for the target), not through the GUI, and
+   only the exact files you made. Never loop a screenshot shortcut without deleting
+   what it made.
 6. A human can pause everything with the BOOT button. `423` means paused: stop
    and tell the human, do not retry in a loop.
