@@ -135,7 +135,7 @@ TEST(keys_name_function_keys) {
   CHECK_EQ(kbnv("F24"), uint8_t(0x73));
   // Full sweep against the usage table layout.
   for (int n = 1; n <= 24; n++) {
-    char buf[8]; std::snprintf(buf, sizeof buf, "f%d", n);
+    char buf[16]; std::snprintf(buf, sizeof buf, "f%d", n);
     uint8_t want = n <= 12 ? uint8_t(0x3A + n - 1) : uint8_t(0x68 + n - 13);
     CHECK_EQ(kbnv(buf), want);
   }

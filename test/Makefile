@@ -12,7 +12,7 @@ vendor/ArduinoJson.h:
 	curl -fsSL -o $@ https://github.com/bblanchon/ArduinoJson/releases/download/v$(AJ_VERSION)/ArduinoJson-v$(AJ_VERSION).h
 
 unit: $(SRCS) $(wildcard *.h) $(wildcard $(CORE)/*.h) vendor/ArduinoJson.h
-	$(CXX) $(CXXFLAGS) -I$(CORE) -Ivendor -o $@ $(SRCS)
+	$(CXX) $(CXXFLAGS) -I$(CORE) -isystem vendor -o $@ $(SRCS)
 
 run: unit
 	./unit
