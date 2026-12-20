@@ -293,8 +293,6 @@ def t_screen(ev, st):
     size, off = struct.unpack_from("<I", b, 2)[0], struct.unpack_from("<I", b, 10)[0]
     w, h, bpp = struct.unpack_from("<iiH", b, 18)[0], struct.unpack_from("<i", b, 22)[0], struct.unpack_from("<H", b, 28)[0]
     check(len(b) == size and (w, h, bpp) == (466, 466, 16), f"bmp {len(b)} {size} {w}x{h}x{bpp}")
-    with open("/tmp/hidkvm-screen.bmp", "wb") as f:
-        f.write(b)
 
 
 @case("target view: a pushed screenshot shows on the target page")

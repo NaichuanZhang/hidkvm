@@ -12,7 +12,7 @@ Recording permission (an SSH session cannot be granted those):
 Needs a Python with Tk for the probe (Homebrew's; set PROBE_PYTHON otherwise). The
 pointer never visits the screen corners, which macOS uses for hot corners.
 """
-import ctypes, ctypes.util, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import ctypes, ctypes.util, json, os, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 HOST = os.environ.get("HIDKVM_HOST", "hidkvm.local")
 TOKEN = os.environ.get("HIDKVM_TOKEN", "")
@@ -110,6 +110,7 @@ class Probe:
 
     def close(self):
         subprocess.run(["pkill", "-f", self.log])
+        shutil.rmtree(self.dir, ignore_errors=True)  # leave nothing behind on the target
 
 
 def check(cond, msg):
