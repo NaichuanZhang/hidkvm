@@ -11,13 +11,16 @@ namespace {
 const uint16_t C_BG = 0x0000, C_FG = 0xFFFF, C_DIM = 0x8410, C_OK = 0x07E0, C_BAD = 0xF800,
                C_WARN = 0xFD20, C_BUSY = 0xFFE0, C_ACC = 0x07FF, C_FAINT = 0x2104;
 const int CX = LCD_W / 2, CY = LCD_H / 2, R = LCD_W / 2;
-const int NPAGES = 6;
-const char* PAGE_NAMES[NPAGES] = {"hidkvm", "network", "usb", "activity", "pointer", "system"};
+const int NPAGES = 7;
+const char* PAGE_NAMES[NPAGES] = {"hidkvm", "network", "usb", "activity", "pointer", "target", "system"};
+const int PAGE_TARGET = 5;
 
 Arduino_DataBus* bus = nullptr;
 Arduino_CO5300* panel = nullptr;
 Arduino_Canvas* gfx = nullptr;
 volatile int page = 0;
+uint16_t* viewFront = nullptr;  // shown by the target page (guarded by gLock)
+uint16_t* viewBack = nullptr;   // filled by the API
 uint32_t lastTouchMs = 0;
 uint8_t brightness = 0;
 
@@ -245,6 +248,33 @@ void pagePointer() {
   text(y0 - 30, b, C_DIM);
 }
 
+void pageTarget() {
+  char b[48];
+  xSemaphoreTake(gLock, portMAX_DELAY);
+  int w = g.viewW, h = g.viewH;
+  if (!viewFront || !w || !h) {
+    xSemaphoreGive(gLock);
+    text(CY - 30, "no screenshot yet", C_DIM);
+    text(CY + 4, "POST /api/target", C_DIM, 2);
+    return;
+  }
+  int x0 = CX - w / 2, y0 = CY - h / 2;
+  gfx->draw16bitRGBBitmap(x0, y0, viewFront, w, h);
+  xSemaphoreGive(gLock);
+  gfx->drawRect(x0 - 1, y0 - 1, w + 2, h + 2, C_FAINT);
+  if (g.hasAbs) {  // where the pointer was last put, on top of the picture
+    int px = x0 + int(uint32_t(g.absX) * uint32_t(w - 1) / 32767u);
+    int py = y0 + int(uint32_t(g.absY) * uint32_t(h - 1) / 32767u);
+    gfx->drawFastHLine(px - 9, py, 19, C_BAD);
+    gfx->drawFastVLine(px, py - 9, 19, C_BAD);
+    gfx->drawCircle(px, py, 5, C_BAD);
+  }
+  char ago[8];
+  fmtAgo(ago, sizeof ago, g.viewAtMs);
+  snprintf(b, sizeof b, "%dx%d  %s ago  #%lu", w, h, ago, (unsigned long)g.viewCount);
+  text(y0 + h + 14 < 400 ? y0 + h + 14 : 400, b, C_DIM, 2);
+}
+
 void pageSystem() {
   char b[48];
   int y = 100;
@@ -275,7 +305,8 @@ void draw() {
     case 2: pageUsb(); break;
     case 3: pageActivity(); break;
     case 4: pagePointer(); break;
-    case 5: pageSystem(); break;
+    case 5: pageTarget(); break;
+    case 6: pageSystem(); break;
   }
   for (int i = 0; i < NPAGES; i++) {
     int x = CX - (NPAGES - 1) * 9 + i * 18;
@@ -319,8 +350,23 @@ void uiInit() {
   Wire.beginTransmission(TP_ADDR);
   g.touchOk = Wire.endTransmission() == 0;
 
+  size_t vb = size_t(LCD_W) * LCD_H * 2;
+  viewFront = (uint16_t*)ps_malloc(vb);
+  viewBack = (uint16_t*)ps_malloc(vb);
+  if (!viewFront || !viewBack) { free(viewFront); free(viewBack); viewFront = viewBack = nullptr; setError("no PSRAM for target view"); }
+
   xTaskCreatePinnedToCore(uiTask, "ui", 8192, nullptr, 1, nullptr, 0);
 }
 
 const uint16_t* uiFramebuffer() { return gfx && g.displayOk ? gfx->getFramebuffer() : nullptr; }
 int uiPage() { return page; }
+
+uint8_t* uiViewBack() { return (uint8_t*)viewBack; }
+void uiViewCommit(uint16_t w, uint16_t h) {
+  if (!viewBack) return;
+  xSemaphoreTake(gLock, portMAX_DELAY);
+  uint16_t* t = viewFront; viewFront = viewBack; viewBack = t;
+  g.viewW = w; g.viewH = h; g.viewAtMs = millis(); g.viewCount++;
+  xSemaphoreGive(gLock);
+}
+void uiShowTarget() { page = PAGE_TARGET; lastTouchMs = millis(); }

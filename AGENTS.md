@@ -50,12 +50,17 @@ reach the desktop. Run it before every merge that changes firmware.
   dropped instead of being misread as keystrokes.
 - After a software-requested bootloader entry, reset with esptool
   `--after watchdog-reset`; an RTS reset lands back in the bootloader.
+- The web server does not parse query args for raw bodies, so `/api/target` takes
+  its size in `X-Width`/`X-Height` headers.
 - The kernel only reports an absolute axis that changed. Tests read the final
   `absinfo` value instead of counting events.
 
 ## Driving a computer with it
 
 1. Look first (screenshot from the target over SSH/VNC, or a camera), then act.
+   Push what you looked at with `hidkvm.py show shot.png` so the human watching the
+   board sees the same picture and your pointer crosshair. On Linux,
+   `sudo tools/grab_linux_kms.sh` captures even the login screen.
 2. Prefer one `/api/cmd` call with `steps` over many calls (rate limit: 5/s).
 3. Coordinates are target-screen pixels; set the size once with
    `hidkvm.py screen --size WxH`. Multi-monitor: the absolute range spans the

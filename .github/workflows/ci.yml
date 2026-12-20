@@ -28,3 +28,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m py_compile tools/*.py
+      - run: sh -n tools/grab_linux_kms.sh

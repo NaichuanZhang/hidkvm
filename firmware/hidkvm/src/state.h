@@ -33,6 +33,9 @@ struct Status {
   volatile bool hasAbs = false;
   volatile uint16_t absX = 0, absY = 0;
   hk::Screen screen;
+  // Target view: the latest screenshot of the target computer, pushed by the agent
+  volatile uint16_t viewW = 0, viewH = 0;
+  volatile uint32_t viewAtMs = 0, viewCount = 0;
   // System
   int resetReason = 0;
   bool tokenSet = false;

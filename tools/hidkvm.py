@@ -10,20 +10,41 @@
   hidkvm.py steps '[{"op":"key","keys":"cmd+space"},{"op":"type","text":"Terminal\\n"}]'
   hidkvm.py pause | resume | log | flashmode | reboot
   hidkvm.py screen [--size 2560x1440] | shot out.bmp
+  hidkvm.py show screenshot.png [--stay]   (target page; needs Pillow)
 
 Exit codes: 0 ok, 1 refused by the board, 2 usage, 3 board unreachable.
 """
-import argparse, json, os, sys, urllib.error, urllib.request
+import argparse, json, math, os, struct, sys, urllib.error, urllib.request
+
+DISPLAY = 466     # round display diameter, px
+VIEW_DIAM = 440   # the picture's corners sit on this circle, clear of the bezel
 
 
-def call(method, path, body=None, raw=False):
+def fit_in_circle(w, h, diam=VIEW_DIAM):
+    """Largest w:h rectangle whose corners fit in a circle of `diam` px."""
+    t = math.atan2(h, w)
+    return max(1, min(DISPLAY, int(diam * math.cos(t)))), max(1, min(DISPLAY, int(diam * math.sin(t))))
+
+
+def rgb565(rgb_bytes):
+    """Packed RGB888 -> RGB565 little-endian, which is the display's native order."""
+    out = bytearray(len(rgb_bytes) // 3 * 2)
+    for i in range(0, len(rgb_bytes) // 3):
+        r, g, b = rgb_bytes[3 * i], rgb_bytes[3 * i + 1], rgb_bytes[3 * i + 2]
+        struct.pack_into("<H", out, 2 * i, ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3))
+    return bytes(out)
+
+
+def call(method, path, body=None, raw=False, data=None, headers=None):
     host = os.environ.get("HIDKVM_HOST", "hidkvm.local")
     token = os.environ.get("HIDKVM_TOKEN", "")
-    data = None if body is None else json.dumps(body).encode()
+    if data is None and body is not None:
+        data = json.dumps(body).encode()
+        headers = {"Content-Type": "application/json", **(headers or {})}
     req = urllib.request.Request(f"http://{host}{path}", data=data, method=method)
     req.add_header("Authorization", "Bearer " + token)
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             b = r.read()
@@ -58,6 +79,8 @@ def main():
     p = sub.add_parser("steps"); p.add_argument("json", help="JSON array of steps, or @file")
     p = sub.add_parser("screen"); p.add_argument("--size", help="target screen WxH in pixels")
     p = sub.add_parser("shot"); p.add_argument("out", help="write the board's own display as BMP")
+    p = sub.add_parser("show", help="put a screenshot of the target computer on the board's target page")
+    p.add_argument("image"); p.add_argument("--stay", action="store_true", help="don't switch the display to it")
     a = ap.parse_args()
 
     if a.cmd in ("status", "log"):
@@ -79,6 +102,17 @@ def main():
             r = {"ok": True, "saved": a.out, "bytes": len(b)}
         else:
             r = b
+    elif a.cmd == "show":
+        try:
+            from PIL import Image
+        except ImportError:
+            sys.exit("show needs Pillow: pip install pillow")
+        img = Image.open(a.image).convert("RGB")
+        w, h = fit_in_circle(*img.size)
+        img = img.resize((w, h), Image.LANCZOS)
+        code, r = call("POST", "/api/target", data=rgb565(img.tobytes()),
+                       headers={"Content-Type": "application/octet-stream", "X-Width": str(w),
+                                "X-Height": str(h), "X-Show": "0" if a.stay else "1"})
     else:
         step = {}
         if a.cmd == "type":

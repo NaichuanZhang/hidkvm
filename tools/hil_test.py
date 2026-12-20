@@ -58,14 +58,16 @@ class Events:
         return out
 
 
-def api(method, path, body=None, token=None, raw=False):
+def api(method, path, body=None, token=None, raw=False, headers=None):
     token = TOKEN if token is None else token
     data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
     req = urllib.request.Request(f"http://{HOST}{path}", data=data, method=method)
     if token:
         req.add_header("Authorization", "Bearer " + token)
     if data is not None:
-        req.add_header("Content-Type", "application/json")
+        req.add_header("Content-Type", "application/octet-stream" if isinstance(body, bytes) else "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     try:
         with urllib.request.urlopen(req, timeout=40) as r:
             b = r.read()
@@ -278,6 +280,29 @@ def t_screen(ev, st):
     check(len(b) == size and (w, h, bpp) == (466, 466, 16), f"bmp {len(b)} {size} {w}x{h}x{bpp}")
     with open("/tmp/hidkvm-screen.bmp", "wb") as f:
         f.write(b)
+
+
+@case("target view: a pushed screenshot shows on the target page")
+def t_target(ev, st):
+    w, h = 200, 100
+    red, blue = struct.pack("<H", 0xF800), struct.pack("<H", 0x001F)
+    img = b"".join((red * (w // 2) + blue * (w // 2)) for _ in range(h))
+    hdr = {"X-Width": str(w), "X-Height": str(h), "X-Show": "1"}
+    check(api("POST", "/api/target", img, token="wrong-token-wrong", headers=hdr)[0] == 401, "bad token accepted")
+    check(api("POST", "/api/target", img[:-2], headers=hdr)[0] == 400, "short body accepted")
+    check(api("POST", "/api/target", img, headers={**hdr, "X-Width": "467"})[0] == 400, "oversize accepted")
+    code, r = api("POST", "/api/target", img, headers=hdr)
+    check(code == 200 and r.get("w") == w and r.get("h") == h, f"push {code} {r}")
+    time.sleep(0.8)  # one UI frame is 250 ms
+    code, b = api("GET", "/api/screen.bmp", raw=True)
+    check(code == 200, f"bmp {code}")
+    off = struct.unpack_from("<I", b, 10)[0]
+    px = lambda x, y: struct.unpack_from("<H", b, off + ((465 - y) * 466 + x) * 2)[0]
+    x0, y0 = 233 - w // 2, 233 - h // 2
+    left, right = px(x0 + 20, y0 + 20), px(x0 + w - 20, y0 + 20)
+    check(left == 0xF800 and right == 0x001F, f"display shows {left:04x}/{right:04x}, want f800/001f")
+    code, s = api("GET", "/api/status")
+    check(s["target_view"]["w"] == w and s["target_view"]["count"] >= 1, f"status {s.get('target_view')}")
 
 
 @case("rate limit: a burst of commands is throttled")

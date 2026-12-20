@@ -29,8 +29,11 @@ Ubuntu 26.04 (GNOME).
 - **Safety**: token required on every API call, rate limits, BOOT button / API pause,
   typed text never logged or shown, everything released on pause or error.
 - **Debug screen** (466x466 round AMOLED, tap or swipe to change page):
-  overview, network, USB/HID, activity log, pointer map, system. The same image is
-  available as `GET /api/screen.bmp`.
+  overview, network, USB/HID, activity log, pointer map, target, system. The same
+  image is available as `GET /api/screen.bmp`.
+- **Target view**: push a screenshot of the target computer (`POST /api/target`,
+  `hidkvm.py show shot.png`) and the target page shows it, with a crosshair where the
+  board last put the pointer, so a human can see what the agent sees and aims at.
 - **No-button reflash**: `tools/flash.py` makes the running firmware reboot into the
   ROM bootloader (1200-baud touch, or `POST /api/flashmode`), flashes, and resets.
 - **Wi-Fi setup AP** if no network is configured or it cannot connect for 60 s.
@@ -107,6 +110,7 @@ All `/api/*` routes need `Authorization: Bearer <token>`. JSON bodies need
 | POST | `/api/pause`, `/api/resume` | kill switch (also the BOOT button) |
 | POST | `/api/config` | `{"screen_w":1920,"screen_h":1080}` |
 | GET | `/api/screen.bmp` | the board's own display |
+| POST | `/api/target` | screenshot for the target page (see below) |
 | POST | `/api/flashmode`, `/api/reboot` | reboot into the USB bootloader / the app |
 
 Steps:
@@ -139,6 +143,24 @@ Client: `tools/hidkvm.py` (standard library only).
 export HIDKVM_HOST=hidkvm.local HIDKVM_TOKEN=...
 python3 tools/hidkvm.py click 800 450 --double
 python3 tools/hidkvm.py steps '[{"op":"key","keys":"super"},{"op":"type","text":"terminal\n"}]'
+```
+
+### Target view
+
+`POST /api/target` takes raw RGB565 little-endian pixels, `Content-Type:
+application/octet-stream`, with the size in headers: `X-Width`, `X-Height` (each
+1..466; the body must be exactly `w*h*2` bytes) and `X-Show: 1` to switch the display
+to the page. `hidkvm.py show` does the conversion (needs Pillow) and fits the picture
+inside the round display (383x215 for 16:9).
+
+The board has no video input, so the screenshot comes from the target itself (SSH,
+VNC) or from anything else that can see it. On Linux, `tools/grab_linux_kms.sh` reads
+the real display from the GPU as root, which also works at the login screen and on
+Wayland:
+
+```sh
+python3 tools/hidkvm.py moverel 5 0          # wake a blanked display
+sudo tools/grab_linux_kms.sh /tmp/s.png && python3 tools/hidkvm.py show /tmp/s.png
 ```
 
 ## Testing

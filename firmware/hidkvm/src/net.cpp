@@ -100,6 +100,11 @@ void handleStatus() {
   s["display"] = g.displayOk;
   s["touch"] = g.touchOk;
   s["last_error"] = g.lastError;
+  JsonObject v = d["target_view"].to<JsonObject>();
+  v["w"] = g.viewW;
+  v["h"] = g.viewH;
+  v["count"] = g.viewCount;
+  v["age_ms"] = g.viewCount ? millis() - g.viewAtMs : 0;
   sendJson(200, d);
 }
 
@@ -177,6 +182,50 @@ void handleReboot() {
   if (!authed()) return;
   server.send(200, "application/json", "{\"ok\":true,\"rebooting\":\"app\"}");
   rebootPending = true;
+}
+
+// POST /api/target: a screenshot of the target computer for the target page.
+// Body: raw RGB565 little-endian, X-Width * X-Height * 2 bytes (each at most the display size).
+// Headers rather than query args, because the web server does not parse args on raw bodies.
+// The body is streamed straight into PSRAM, so the token is checked before any byte is kept.
+struct { bool accept; size_t want, got; uint16_t w, h; } up;
+
+void handleTargetRaw() {
+  HTTPRaw& r = server.raw();
+  if (r.status == RAW_START) {
+    up = {};
+    long w = server.header("X-Width").toInt(), h = server.header("X-Height").toInt();
+    bool tokOk = g.tokenSet && hk::tokenEquals(gSettings.token.c_str(), hk::bearer(server.header("Authorization").c_str()));
+    if (!tokOk || !uiViewBack() || w < 1 || h < 1 || w > LCD_W || h > LCD_H) return;
+    up.accept = true; up.w = w; up.h = h; up.want = size_t(w) * size_t(h) * 2;
+  } else if (r.status == RAW_WRITE && up.accept) {
+    if (up.got + r.currentSize <= up.want) memcpy(uiViewBack() + up.got, r.buf, r.currentSize);
+    up.got += r.currentSize;
+  } else if (r.status == RAW_ABORTED) {
+    up.accept = false;
+  }
+}
+
+void handleTarget() {
+  if (!authed()) return;
+  if (!cmdLimit.allow(millis())) { g.rateLimited++; sendErr(429, "rate limited"); return; }
+  if (!uiViewBack()) { sendErr(503, "target view unavailable (no PSRAM)"); return; }
+  long w = server.header("X-Width").toInt(), h = server.header("X-Height").toInt();
+  if (w < 1 || h < 1 || w > LCD_W || h > LCD_H) { sendErr(400, "X-Width/X-Height must be 1.." "466"); return; }
+  if (!up.accept || up.got != up.want) { sendErr(400, "body must be X-Width * X-Height * 2 bytes of RGB565"); return; }
+  uiViewCommit(up.w, up.h);
+  if (server.header("X-Show") == "1") uiShowTarget();
+  char src[16];
+  clientIp(src, sizeof src);
+  char what[32];
+  snprintf(what, sizeof what, "view %ux%u", up.w, up.h);
+  logAction(src, what, true, 0);
+  JsonDocument d;
+  d["ok"] = true;
+  d["w"] = up.w;
+  d["h"] = up.h;
+  d["count"] = g.viewCount;
+  sendJson(200, d);
 }
 
 // The UI canvas as a 16-bit BMP (RGB565), so the screen can be checked remotely.
@@ -289,8 +338,8 @@ void netInit() {
   }
   staStartMs = millis();
 
-  const char* hdrs[] = {"Authorization"};
-  server.collectHeaders(hdrs, 1);
+  const char* hdrs[] = {"Authorization", "X-Width", "X-Height", "X-Show"};
+  server.collectHeaders(hdrs, 4);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/cmd", HTTP_POST, handleCmd);
@@ -301,6 +350,7 @@ void netInit() {
   server.on("/api/flashmode", HTTP_POST, handleFlashMode);
   server.on("/api/reboot", HTTP_POST, handleReboot);
   server.on("/api/screen.bmp", HTTP_GET, handleScreen);
+  server.on("/api/target", HTTP_POST, handleTarget, handleTargetRaw);
   server.onNotFound([] { sendErr(404, "not found"); });
   server.begin();
 }
