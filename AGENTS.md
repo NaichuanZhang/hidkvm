@@ -66,10 +66,12 @@ reach the desktop. Run it before every merge that changes firmware.
 
 ## Driving a computer with it
 
-1. Look first (screenshot from the target over SSH/VNC, or a camera), then act.
-   Push what you looked at with `hidkvm.py show shot.png` so the human watching the
-   board sees the same picture and your pointer crosshair. On Linux,
-   `sudo tools/grab_linux_kms.sh` captures even the login screen.
+1. Look first, then act. On a Mac, `hidkvm.py look --ssh user@mac shot.jpg` (the
+   board presses cmd+shift+3, the file comes back over SSH and is removed there). On
+   Linux, `sudo tools/grab_linux_kms.sh` over SSH.
+   It captures even the login screen. Add `--show` to `look` (or run
+   `hidkvm.py show shot.png`) so the human watching the board sees the same picture
+   and your pointer crosshair. Delete your local copy once you have read it.
 2. Prefer one `/api/cmd` call with `steps` over many calls (rate limit: 5/s).
 3. Coordinates are target-screen pixels (points on a Mac); set the size once with
    `hidkvm.py screen --size WxH`. Multi-monitor: the absolute range spans the

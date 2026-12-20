@@ -165,10 +165,16 @@ as a single notch.
   board was not asked about in testing (the dialog that did appear named another USB
   device); if it does, either Quit it or click Continue and press the keys it asks for
   through the board.
-- Eyes: `screencapture` over SSH fails ("could not create image from display")
-  without Screen Recording permission for SSH, and never works at the login window.
-  Use a hardware capture (HDMI grabber, NanoKVM) or a camera, or grant Screen
-  Recording to `/usr/libexec/sshd-keygen-wrapper` in System Settings once.
+- Eyes, with nothing but the board and SSH: `hidkvm.py look --ssh user@mac out.jpg`.
+  The board presses cmd+shift+3 (a real keyboard needs no Screen Recording
+  permission), the new file is streamed back over SSH (converted to JPEG on the Mac
+  with `sips` for a `.jpg` output) and deleted on the Mac straight away. About 8 s,
+  7 of which is macOS holding the file while its floating thumbnail shows;
+  `defaults write com.apple.screencapture show-thumbnail -bool false` makes it ~1-2 s.
+  Plain `screencapture` over SSH fails ("could not create image from display")
+  unless Screen Recording is granted to `/usr/libexec/sshd-keygen-wrapper`.
+  After a reboot it worked as soon as the board's USB was up (about 37 s on an M1 with
+  automatic login).
 
 **Linux**: screen size in pixels; `tools/grab_linux_kms.sh` captures the real display,
 including the login screen.
@@ -177,7 +183,9 @@ Status codes: `400` invalid request (nothing was sent), `401` bad token, `403` b
 request refused, `409` busy,
 `423` paused, `429` rate limited, `503` USB not ready or token not provisioned.
 
-Client: `tools/hidkvm.py` (standard library only).
+Client: `tools/hidkvm.py` (standard library only; `show` needs Pillow). `look` takes a
+screenshot of the target with its own shortcut and fetches it over SSH (see platform
+notes).
 
 ```sh
 export HIDKVM_HOST=hidkvm.local HIDKVM_TOKEN=...
