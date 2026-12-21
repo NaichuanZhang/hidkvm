@@ -173,7 +173,9 @@ hidkvm.py status              # ble.ready: true once the link is bonded and encr
 Pairing is Just Works (the board has no keypad) with LE Secure Connections and bonding.
 What keeps strangers out is the window: outside it the board accepts only hosts it
 already bonded with. A host that pairs while it is closed is disconnected and its bond
-deleted (`ble.rejected` counts them), and with no bonds and no window the board does
+deleted (`ble.rejected` counts them). That includes a host the board already knows
+that forgot the board and pairs from scratch: a fresh pairing needs the window, a
+bonded host restoring its keys does not. With no bonds and no window the board does
 not advertise at all. One host at a time; a second connection is dropped.
 Console equivalents: `output ble`, `ble pair [seconds]`, `ble forget`.
 
@@ -182,6 +184,9 @@ Console equivalents: `output ble`, `ble pair [seconds]`, `ble forget`.
 - Scroll notches are 45 ms apart over Bluetooth (20 ms over USB): a connection event
   every 15-30 ms would otherwise merge two notches into one accelerated scroll.
 - The board's status shows `ble.disconnects` and the HCI reason of the last one.
+- Reconnects on its own: after a board reboot, the host's Bluetooth going off and on,
+  and the host rebooting (measured on a Mac mini: encrypted again about 10 s into the
+  Mac's boot, 35 s after Restart was clicked).
 
 ## Platform notes
 
@@ -256,6 +261,11 @@ sudo tools/grab_linux_kms.sh /tmp/s.png && python3 tools/hidkvm.py show /tmp/s.p
   cursor from CoreGraphics and keys/buttons/wheel from a probe window
   (`tools/macos_probe.py`) it opens in the GUI session, so it needs no Accessibility,
   Input Monitoring or Screen Recording permission. Keep the probe window in front.
+- `tools/macos_hidsource.py`: proves which device input came from on a Mac. It reads
+  every HID event service's `EnqueueEventCount` from `ioreg` (no permission needed)
+  and, with `--save` then `--since`, prints the per-product difference. USB input
+  shows as `ESP32S3_DEV`, Bluetooth as `hidkvm`. Use it to check a BLE run had no
+  USB fallback.
 
 ## Security
 

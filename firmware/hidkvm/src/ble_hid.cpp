@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <BLE.h>
 #include <hid/HIDTypes.h>
+#include <host/ble_gap.h>
 #include <vector>
 #include "config.h"
 #include "state.h"
@@ -79,7 +80,13 @@ std::vector<BTAddress> known;  // bonds we accepted; anything else is dropped
 volatile uint16_t connHandle = 0xFFFF;
 volatile uint32_t connectedAtMs = 0;
 volatile bool dropPending = false;
+volatile bool rejectPending = false;  // delete rejectAddr's bond, then drop the link
+BTAddress rejectAddr;
 volatile bool securePending = false;  // ask the host to encrypt (HID needs it; macOS waits for us)
+// Per connection: did this link run a fresh pairing (new keys), and was it let in by
+// the pairing window? A known address alone is not enough: an address can be copied,
+// and a copy that re-pairs from scratch must not inherit the real host's trust.
+volatile bool freshPair = false, viaWindow = false;
 volatile bool kbHeld = false, btnHeld = false, releaseStale = false;
 bool advertising = false;
 
@@ -141,16 +148,40 @@ void bleInit() {
       return;
     }
     BTAddress id = c.getIdAddress();
-    if (isKnown(id) || pairingOpen()) {
+    if (pairingOpen() || viaWindow) {
       if (!isKnown(id)) known.push_back(id);
+      viaWindow = true;
       g.bleSecure = true;
       hk::copyStr(g.blePeer, sizeof g.blePeer, id.toString().c_str());
       g.blePairUntilMs = 0;  // one new host per window
+    } else if (isKnown(id) && !freshPair) {  // a bonded host restoring its keys
+      g.bleSecure = true;
+      hk::copyStr(g.blePeer, sizeof g.blePeer, id.toString().c_str());
     } else {
-      BLE.getSecurity().deleteBond(id);
-      g.bleRejected++;
-      dropPending = true;
+      // Not here: deleting a bond from inside the stack's own callback panics the board.
+      rejectAddr = id;
+      rejectPending = true;
     }
+  });
+
+  // Fresh pairings are only visible as GAP events; the lib reports them as one
+  // "authentication complete" either way. The listener can arrive before or after it.
+  BLE.setCustomGapHandler([](void* ev, void*) -> int {
+    auto* e = static_cast<ble_gap_event*>(ev);
+    if (e->type == BLE_GAP_EVENT_REPEAT_PAIRING && e->repeat_pairing.conn_handle == connHandle) {
+      freshPair = true;
+      Serial.println("[ble] repeat pairing (known address, new keys)");
+    } else if (e->type == BLE_GAP_EVENT_PARING_COMPLETE && e->pairing_complete.conn_handle == connHandle &&
+               e->pairing_complete.status == 0) {
+      freshPair = true;
+      Serial.printf("[ble] pairing complete (window %s)\n", pairingOpen() || viaWindow ? "open" : "closed");
+      if (g.bleSecure && !viaWindow) {  // accepted as a known host a moment ago: revoke
+        g.bleSecure = false;
+        rejectAddr = BTAddress(g.blePeer);
+        rejectPending = true;
+      }
+    }
+    return 0;
   });
 
   server = BLE.createServer();
@@ -162,6 +193,7 @@ void bleInit() {
     connectedAtMs = millis();
     g.bleConnected = true;
     g.bleSecure = false;
+    freshPair = viaWindow = false;
     securePending = true;
     advertising = false;  // the stack stops advertising on connect
   });
@@ -214,6 +246,19 @@ void blePoll() {
     securePending = false;
     BTStatus st = BLE.getSecurity().startSecurity(connHandle);
     if (!st) Serial.printf("[ble] startSecurity: %s\n", st.toString());
+  }
+  if (rejectPending) {
+    rejectPending = false;
+    g.bleSecure = false;
+    if (connHandle != 0xFFFF) server.disconnect(connHandle);  // drop first, then forget
+    delay(50);
+    BTStatus st = BLE.getSecurity().deleteBond(rejectAddr);
+    for (size_t i = 0; i < known.size(); i++)
+      if (known[i] == rejectAddr) { known.erase(known.begin() + i); break; }
+    g.bleRejected++;
+    Serial.printf("[ble] rejected %s (pairing window closed), bond delete: %s\n",
+                  rejectAddr.toString().c_str(), st.toString());
+    refreshBonds();
   }
   if (dropPending) {
     dropPending = false;

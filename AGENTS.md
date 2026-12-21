@@ -66,6 +66,10 @@ reach the desktop. Run it before every merge that changes firmware.
   so add collections before the first pairing, not after.
 - Bluetooth: macOS sometimes re-runs security on a link that is already encrypted, and
   that round can "fail". Only drop a link that never became secure.
+- Bluetooth: never delete a bond (or call anything that tears down security state)
+  inside a NimBLE callback; it panics the board. Flag it and do it in `blePoll()`.
+- Bluetooth: to show input really went over BLE on a Mac, diff
+  `tools/macos_hidsource.py` around the run: only `hidkvm` may grow, not `ESP32S3_DEV`.
 - Bluetooth: with `output both` and the board's USB in the same computer, every key
   arrives twice. Pick `ble` when the target is paired.
 - The kernel only reports an absolute axis that changed. Tests read the final

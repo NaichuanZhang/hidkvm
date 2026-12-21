@@ -31,8 +31,11 @@ the real OS before it is called supported.
    verify against a screenshot. Calibrate the host's acceleration once per profile.
 5. **Bluetooth LE HID** — done in v0.5: keyboard, both pointers, LEDs and a declared
    consumer collection, `output usb|ble|both`, a pairing window, bonds made outside it
-   rejected, pairing state on the USB page. Still open: a `consumer` step (Home,
-   volume, brightness), and the rejection path tested against a second real host.
+   rejected, pairing state on the USB page. Tested end to end on a Mac (BLE
+   only, attributed per device): HIL, screenshots, board reboot, host Bluetooth off/on,
+   host reboot, hidden when unpaired, pairing through the window, and a fresh pairing
+   outside it rejected. Still open: a `consumer` step (Home, volume, brightness), and a
+   second, different host (iPad).
 6. **Eyes per OS.** `tools/grab_*` helpers for macOS, Windows (scheduled task in the
    user session) and Android (adb); for iOS, a documented camera or mirroring path.
 7. **Layouts.** Non-US keyboard layouts, starting with the ones the targets use.
