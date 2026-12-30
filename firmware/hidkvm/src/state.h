@@ -20,6 +20,9 @@ struct Status {
   volatile uint32_t blePairUntilMs = 0;  // pairing window end (0 = closed)
   volatile uint32_t bleReports = 0, bleErrors = 0, bleRejected = 0, bleDrops = 0;
   volatile uint8_t bleLastReason = 0;  // HCI reason of the last disconnect
+  char bleHeld[18] = "-";                 // host dropped by bleDisconnect() and kept out
+  volatile uint32_t bleHoldUntilMs = 0;   // hold end (0 = no hold)
+  volatile uint32_t bleHeldDrops = 0;     // connections from the held host refused
   // Network
   char ssid[33] = {0};
   char ip[16] = "0.0.0.0";

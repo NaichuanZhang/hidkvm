@@ -10,7 +10,7 @@
 
 // Line commands on the USB serial port. Secrets are never echoed back.
 //   help | status | wifi-ssid <name> | wifi-psk <password> | token <token> | auth on|off
-//   screen <w> <h> | output usb|ble|both | ble pair [seconds] | ble forget
+//   screen <w> <h> | output usb|ble|both | ble pair [seconds] | ble disconnect [hold_s] | ble forget
 //   cmd <json> | pause | resume | reboot | flashmode | forget
 
 namespace {
@@ -47,7 +47,7 @@ void handle(String s) {
 
   if (cmd == "help") {
     Serial.println("commands: status | wifi-ssid <name> | wifi-psk <password> | token <token> | screen <w> <h> |");
-    Serial.println("          output usb|ble|both | ble pair [seconds] | ble forget |");
+    Serial.println("          output usb|ble|both | ble pair [seconds] | ble disconnect [hold_s] | ble forget |");
     Serial.println("          cmd <json> | pause | resume | reboot | flashmode | forget");
   } else if (cmd == "status") {
     printStatus();
@@ -93,6 +93,14 @@ void handle(String s) {
   } else if (cmd == "ble") {
     if (!g.bleOn) return bad("bluetooth is off: output ble or both first");
     if (arg == "forget") { bleForgetAll(); return ok("bonds deleted"); }
+    if (arg.startsWith("disconnect")) {
+      String n = arg.substring(10);
+      n.trim();
+      long hold = n.length() ? n.toInt() : 300;
+      if (hold < 0 || hold > 3600) return bad("hold_s must be 0..3600");
+      bleDisconnect(hold * 1000UL);
+      return ok(hold ? "disconnected, host held off" : "disconnected");
+    }
     long sec = 120;
     if (arg.startsWith("pair")) {
       String n = arg.substring(4);
@@ -102,7 +110,7 @@ void handle(String s) {
       bleOpenPairing(sec * 1000UL);
       return ok("pairing open");
     }
-    bad("usage: ble pair [seconds] | ble forget");
+    bad("usage: ble pair [seconds] | ble disconnect [hold_s] | ble forget");
   } else if (cmd == "cmd") {
     String reply;
     int code = runCommand(arg.c_str(), arg.length(), "serial", reply);

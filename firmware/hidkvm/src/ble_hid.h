@@ -12,6 +12,10 @@ void bleInit();
 void blePoll();
 void bleOpenPairing(uint32_t ms);
 void bleForgetAll();
+// Drops the connected host and keeps it out for holdMs (0: it may come straight back),
+// without touching its bond. The hold replaces any earlier one, so with nothing
+// connected this only lifts the hold.
+void bleDisconnect(uint32_t holdMs);
 bool bleReady();  // connected, encrypted, and the host subscribed
 
 class BleSink : public hk::HidSink {

@@ -128,6 +128,11 @@ void handleStatus() {
   b["rejected"] = g.bleRejected;
   b["disconnects"] = g.bleDrops;
   b["last_reason"] = g.bleLastReason;
+  b["held"] = g.bleHeld;
+  b["hold_s"] = g.bleHoldUntilMs ? (long)((int32_t)(g.bleHoldUntilMs - millis()) / 1000) : 0;
+  b["held_drops"] = g.bleHeldDrops;
+  // Least free stack the Bluetooth host task ever had (bytes); near 0 means a crash is close.
+  if (TaskHandle_t t = g.bleOn ? xTaskGetHandle("nimble_host") : nullptr) b["stack_free"] = uxTaskGetStackHighWaterMark(t);
   JsonObject n = d["net"].to<JsonObject>();
   n["ssid"] = g.ssid;
   n["ip"] = g.ip;
@@ -251,12 +256,20 @@ void handleFlashMode() {
 }
 
 // POST /api/ble {"pair":true,"seconds":120} opens the pairing window; {"forget":true}
-// drops every bond (hosts then need "Forget This Device" too).
+// drops every bond (hosts then need "Forget This Device" too); {"disconnect":true,
+// "hold_s":300} drops the connected host and keeps it out that long, bond kept.
 void handleBle() {
   if (!authed()) return;
   JsonDocument in;
   if (deserializeJson(in, server.arg("plain"))) { sendErr(400, "invalid JSON"); return; }
   if (!g.bleOn) { sendErr(409, "bluetooth is off: set output to ble or both first"); return; }
+  if (in["disconnect"] | false) {
+    long hold = in["hold_s"] | 300L;
+    if (hold < 0 || hold > 3600) { sendErr(400, "hold_s must be 0..3600"); return; }
+    if (exec) exec->releaseAll();  // nothing left held on the host being dropped
+    bleDisconnect(hold * 1000UL);
+    logAction("api", "ble disconnect", true, 0);
+  }
   if (in["forget"] | false) { bleForgetAll(); logAction("api", "ble forget", true, 0); }
   if (in["pair"] | false) {
     long sec = in["seconds"] | 120L;
@@ -268,6 +281,8 @@ void handleBle() {
   d["ok"] = true;
   d["bonds"] = g.bleBonds;
   d["pairing_s"] = g.blePairUntilMs ? (long)((int32_t)(g.blePairUntilMs - millis()) / 1000) : 0;
+  d["held"] = g.bleHeld;
+  d["hold_s"] = g.bleHoldUntilMs ? (long)((int32_t)(g.bleHoldUntilMs - millis()) / 1000) : 0;
   sendJson(200, d);
 }
 
