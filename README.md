@@ -175,8 +175,11 @@ What keeps strangers out is the window: outside it the board accepts only hosts 
 already bonded with. A host that pairs while it is closed is disconnected and its bond
 deleted (`ble.rejected` counts them). That includes a host the board already knows
 that forgot the board and pairs from scratch: a fresh pairing needs the window, a
-bonded host restoring its keys does not. With no bonds and no window the board does
-not advertise at all. One host at a time; a second connection is dropped.
+bonded host restoring its keys does not. Asking for new keys with the window closed is
+refused without touching the stored bond, so a device that copies a paired host's
+address can neither get in nor knock the real host out. With no bonds and no window
+the board does not advertise at all. One host at a time; a second connection is
+dropped.
 Console equivalents: `output ble`, `ble pair [seconds]`, `ble disconnect [hold_s]`, `ble forget`.
 
 ### Switching hosts

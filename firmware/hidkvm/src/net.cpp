@@ -131,6 +131,8 @@ void handleStatus() {
   b["held"] = g.bleHeld;
   b["hold_s"] = g.bleHoldUntilMs ? (long)((int32_t)(g.bleHoldUntilMs - millis()) / 1000) : 0;
   b["held_drops"] = g.bleHeldDrops;
+  // Least free stack the Bluetooth host task ever had (bytes); near 0 means a crash is close.
+  if (TaskHandle_t t = g.bleOn ? xTaskGetHandle("nimble_host") : nullptr) b["stack_free"] = uxTaskGetStackHighWaterMark(t);
   JsonObject n = d["net"].to<JsonObject>();
   n["ssid"] = g.ssid;
   n["ip"] = g.ip;

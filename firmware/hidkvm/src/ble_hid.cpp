@@ -8,6 +8,9 @@
 #include "state.h"
 #include "store.h"
 
+// From the core's BLE library (BLE.nimble.cpp): where a connection's events go by default.
+int nimbleForwardServerGapEvent(struct ble_gap_event* event);
+
 namespace {
 
 const uint8_t RID_KB = 1, RID_REL = 2, RID_ABS = 3, RID_CONSUMER = 4;
@@ -80,6 +83,7 @@ std::vector<BTAddress> known;  // bonds we accepted; anything else is dropped
 volatile uint16_t connHandle = 0xFFFF;
 volatile uint32_t connectedAtMs = 0;
 volatile bool dropPending = false;
+volatile bool refusedRepeat = false;
 volatile bool rejectPending = false;  // delete rejectAddr's bond, then drop the link
 BTAddress rejectAddr;
 volatile bool securePending = false;  // ask the host to encrypt (HID needs it; macOS waits for us)
@@ -87,6 +91,7 @@ volatile bool securePending = false;  // ask the host to encrypt (HID needs it; 
 // the pairing window? A known address alone is not enough: an address can be copied,
 // and a copy that re-pairs from scratch must not inherit the real host's trust.
 volatile bool freshPair = false, viaWindow = false;
+volatile bool bondedAtConnect = false;  // we held a bond for this peer when it connected
 volatile bool kbHeld = false, btnHeld = false, releaseStale = false;
 bool advertising = false;
 BTAddress connOta, peerId;  // the current link's over-the-air and identity addresses
@@ -98,6 +103,12 @@ bool heldHasId = false;
 bool isKnown(const BTAddress& a) {
   for (auto& k : known)
     if (k == a) return true;
+  return false;
+}
+
+bool hasBond(const BTAddress& a) {
+  for (auto& b : BLE.getSecurity().getBondedDevices())
+    if (b == a) return true;
   return false;
 }
 
@@ -118,6 +129,44 @@ void updateAdvertising() {
   if (want == advertising) return;
   if (want) BLE.startAdvertising(); else BLE.stopAdvertising();
   advertising = want;
+}
+
+// A bonded peer asks to pair again. The library answers this by deleting the bond on the
+// host task, whose 4 KB stack that nearly fills (an interrupt on top overflowed it), and it
+// does so for anyone who copies a bonded address. So take the event before the library:
+// window closed: refuse and keep the bond, so a copy cannot wipe the real host's keys.
+// window open: delete the old bond on a task with room for it, then let the pairing go on.
+struct { ble_addr_t peer; SemaphoreHandle_t done; } wipe;
+
+void wipeTask(void*) {
+  ble_store_util_delete_peer(&wipe.peer);
+  xSemaphoreGive(wipe.done);
+  vTaskDelete(nullptr);
+}
+
+int onRepeatPairing(uint16_t handle) {
+  ble_gap_conn_desc d;
+  if (handle != connHandle || ble_gap_conn_find(handle, &d) != 0) return BLE_GAP_REPEAT_PAIRING_IGNORE;
+  if (!pairingOpen() && !viaWindow) {
+    if (!g.bleSecure) {
+      g.bleRejected++;
+      refusedRepeat = dropPending = true;  // logged in blePoll: printf is too big for this stack
+    }
+    return BLE_GAP_REPEAT_PAIRING_IGNORE;
+  }
+  if (!wipe.done) wipe.done = xSemaphoreCreateBinary();
+  if (!wipe.done) return BLE_GAP_REPEAT_PAIRING_IGNORE;
+  wipe.peer = d.peer_id_addr;
+  if (xTaskCreate(wipeTask, "ble_wipe", 6144, nullptr, uxTaskPriorityGet(nullptr), nullptr) != pdPASS)
+    return BLE_GAP_REPEAT_PAIRING_IGNORE;
+  xSemaphoreTake(wipe.done, portMAX_DELAY);
+  freshPair = true;
+  return BLE_GAP_REPEAT_PAIRING_RETRY;
+}
+
+int onConnGapEvent(ble_gap_event* e, void*) {
+  if (e->type == BLE_GAP_EVENT_REPEAT_PAIRING) return onRepeatPairing(e->repeat_pairing.conn_handle);
+  return nimbleForwardServerGapEvent(e);
 }
 
 bool send(BLECharacteristic& c, const void* data, size_t len) {
@@ -182,13 +231,18 @@ void bleInit() {
 
   // Fresh pairings are only visible as GAP events; the lib reports them as one
   // "authentication complete" either way. The listener can arrive before or after it.
+  // PARING_COMPLETE alone proves nothing: the stack also sends it when a bonded host just
+  // restores its keys (Windows does so on every reconnect). New keys mean either a repeat
+  // pairing (see onRepeatPairing; listeners do not get that event) or a peer that had no
+  // bond when it connected, whatever identity it claims while pairing.
   BLE.setCustomGapHandler([](void* ev, void*) -> int {
     auto* e = static_cast<ble_gap_event*>(ev);
-    if (e->type == BLE_GAP_EVENT_REPEAT_PAIRING && e->repeat_pairing.conn_handle == connHandle) {
-      freshPair = true;
-      Serial.println("[ble] repeat pairing (known address, new keys)");
-    } else if (e->type == BLE_GAP_EVENT_PARING_COMPLETE && e->pairing_complete.conn_handle == connHandle &&
+    if (e->type == BLE_GAP_EVENT_PARING_COMPLETE && e->pairing_complete.conn_handle == connHandle &&
                e->pairing_complete.status == 0) {
+      if (bondedAtConnect && !freshPair) {
+        Serial.println("[ble] keys restored");
+        return 0;
+      }
       freshPair = true;
       Serial.printf("[ble] pairing complete (window %s)\n", pairingOpen() || viaWindow ? "open" : "closed");
       if (g.bleSecure && !viaWindow) {  // accepted as a known host a moment ago: revoke
@@ -217,6 +271,8 @@ void bleInit() {
     g.bleConnected = true;
     g.bleSecure = false;
     freshPair = viaWindow = false;
+    bondedAtConnect = hasBond(c.getIdAddress());
+    ble_gap_set_event_cb(connHandle, onConnGapEvent, nullptr);
     securePending = true;
     advertising = false;  // the stack stops advertising on connect
   });
@@ -285,6 +341,8 @@ void blePoll() {
   }
   if (dropPending) {
     dropPending = false;
+    if (refusedRepeat) Serial.println("[ble] refused: a known address asked for new keys, pairing window closed");
+    refusedRepeat = false;
     if (connHandle != 0xFFFF) server.disconnect(connHandle);
   }
   if (g.blePairUntilMs && !pairingOpen()) g.blePairUntilMs = 0;
