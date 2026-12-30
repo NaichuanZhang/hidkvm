@@ -120,7 +120,7 @@ All `/api/*` routes need `Authorization: Bearer <token>` (unless the board is se
 | GET | `/api/log` | last 16 commands (typed text masked) |
 | POST | `/api/pause`, `/api/resume` | kill switch (also the BOOT button) |
 | POST | `/api/config` | `{"screen_w":1920,"screen_h":1080}`, `{"output":"usb\|ble\|both"}` |
-| POST | `/api/ble` | `{"pair":true,"seconds":120}` opens the pairing window; `{"forget":true}` drops every bond |
+| POST | `/api/ble` | `{"pair":true,"seconds":120}` opens the pairing window; `{"disconnect":true,"hold_s":300}` drops the connected host and keeps it out; `{"forget":true}` drops every bond |
 | GET | `/api/screen.bmp` | the board's own display |
 | POST | `/api/target` | screenshot for the target page (see below) |
 | POST | `/api/flashmode`, `/api/reboot` | reboot into the USB bootloader / the app |
@@ -177,7 +177,25 @@ deleted (`ble.rejected` counts them). That includes a host the board already kno
 that forgot the board and pairs from scratch: a fresh pairing needs the window, a
 bonded host restoring its keys does not. With no bonds and no window the board does
 not advertise at all. One host at a time; a second connection is dropped.
-Console equivalents: `output ble`, `ble pair [seconds]`, `ble forget`.
+Console equivalents: `output ble`, `ble pair [seconds]`, `ble disconnect [hold_s]`, `ble forget`.
+
+### Switching hosts
+
+A bonded host reconnects the moment the board is free, so a plain disconnect would
+just hand the board straight back to it. `disconnect` holds the dropped host off
+instead (default 300 s, `hold_s` 0..3600, its bond kept): the board refuses it, and
+does not advertise for it alone. To move the board to a new host in one call:
+
+```
+hidkvm.py ble disconnect --hold 600     # drop the current host, keep it out 10 min
+hidkvm.py ble pair                      # then pair the new one from its Bluetooth settings
+# or both at once: POST /api/ble {"disconnect":true,"hold_s":600,"pair":true}
+```
+
+Once both are bonded, `disconnect` alone switches: the dropped host is held, the other
+one reconnects. A hold replaces any earlier one, so `disconnect` with nothing
+connected (or `--hold 0`) lifts it. Status shows `ble.held`, `ble.hold_s` and
+`ble.held_drops` (connections from the held host refused).
 
 - Hosts cache the HID report map per bond. After a firmware update that changes it,
   "Forget This Device" on the host and `ble forget` on the board, then pair again.

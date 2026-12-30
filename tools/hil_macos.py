@@ -258,6 +258,35 @@ def t_pause(p):
     cmd({"op": "wait", "ms": 0})
 
 
+def ble():
+    return api("GET", "/api/status")[1]["ble"]
+
+
+@case("ble disconnect: the host stays out while held, and comes back once the hold is lifted")
+def t_ble_disconnect(p):
+    b = ble()
+    if not b["ready"]:
+        print("     (skipped: not linked over Bluetooth)")
+        return
+    peer, drops = b["peer"], b["held_drops"]
+    code, r = api("POST", "/api/ble", {"disconnect": True, "hold_s": 60})
+    check(code == 200 and r["held"] == peer, f"disconnect {code} {r}")
+    # With the window open the board advertises, so the Mac tries to come back and is refused.
+    check(api("POST", "/api/ble", {"pair": True, "seconds": 15})[0] == 200, "pair")
+    time.sleep(12)
+    b = ble()
+    check(not b["ready"] and b["held"] == peer and b["hold_s"] > 0, f"held host got back in: {b}")
+    print(f"     (refused the held host {b['held_drops'] - drops} time(s))")
+    # A disconnect with nothing connected only lifts the hold.
+    code, r = api("POST", "/api/ble", {"disconnect": True, "hold_s": 0})
+    check(code == 200 and r["held"] == "-", f"lift hold {code} {r}")
+    deadline = time.time() + 60
+    while time.time() < deadline and not ble()["ready"]:
+        time.sleep(0.5)
+    b = ble()
+    check(b["ready"] and b["peer"] == peer, f"host did not come back: {b}")
+
+
 def main():
     print(f"board {HOST}, display {display()} points")
     p = Probe()

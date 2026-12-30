@@ -89,6 +89,11 @@ volatile bool securePending = false;  // ask the host to encrypt (HID needs it; 
 volatile bool freshPair = false, viaWindow = false;
 volatile bool kbHeld = false, btnHeld = false, releaseStale = false;
 bool advertising = false;
+BTAddress connOta, peerId;  // the current link's over-the-air and identity addresses
+// The host bleDisconnect() keeps out. A bonded host can come back under a new private
+// address, so it is matched by its identity too (known only once the link is secure).
+BTAddress heldOta, heldId;
+bool heldHasId = false;
 
 bool isKnown(const BTAddress& a) {
   for (auto& k : known)
@@ -101,11 +106,15 @@ void refreshBonds() {
 }
 
 bool pairingOpen() { return g.blePairUntilMs && (int32_t)(g.blePairUntilMs - millis()) > 0; }
+bool holdActive() { return g.bleHoldUntilMs && (int32_t)(g.bleHoldUntilMs - millis()) > 0; }
+bool isHeld(const BTAddress& a) { return holdActive() && (a == heldOta || (heldHasId && a == heldId)); }
 
 void updateAdvertising() {
   // Advertise only when someone may connect: a bonded host coming back, or a new one
   // during the pairing window. With no bonds and the window closed the radio stays quiet.
-  bool want = g.bleOn && !g.bleConnected && (g.bleBonds > 0 || pairingOpen());
+  // A held host does not count: advertising only for it would invite a reconnect storm.
+  int others = (int)g.bleBonds - (holdActive() && heldHasId ? 1 : 0);
+  bool want = g.bleOn && !g.bleConnected && (others > 0 || pairingOpen());
   if (want == advertising) return;
   if (want) BLE.startAdvertising(); else BLE.stopAdvertising();
   advertising = want;
@@ -148,14 +157,21 @@ void bleInit() {
       return;
     }
     BTAddress id = c.getIdAddress();
+    if (isHeld(id)) {  // the held host under a new address: drop it, keep its bond
+      g.bleHeldDrops++;
+      dropPending = true;
+      return;
+    }
     if (pairingOpen() || viaWindow) {
       if (!isKnown(id)) known.push_back(id);
       viaWindow = true;
       g.bleSecure = true;
+      peerId = id;
       hk::copyStr(g.blePeer, sizeof g.blePeer, id.toString().c_str());
       g.blePairUntilMs = 0;  // one new host per window
     } else if (isKnown(id) && !freshPair) {  // a bonded host restoring its keys
       g.bleSecure = true;
+      peerId = id;
       hk::copyStr(g.blePeer, sizeof g.blePeer, id.toString().c_str());
     } else {
       // Not here: deleting a bond from inside the stack's own callback panics the board.
@@ -189,7 +205,14 @@ void bleInit() {
   server.onConnect([](BLEServer& s, const BLEConnInfo& c) {
     Serial.printf("[ble] connect %s\n", c.getAddress().toString().c_str());
     if (g.bleConnected) { s.disconnect(c.getHandle()); return; }  // one host at a time
+    if (isHeld(c.getAddress()) || isHeld(c.getIdAddress())) {    // kept out by bleDisconnect()
+      s.disconnect(c.getHandle());
+      g.bleHeldDrops++;
+      advertising = false;  // the stack stopped advertising on connect; blePoll restarts it
+      return;
+    }
     connHandle = c.getHandle();
+    connOta = c.getAddress();
     connectedAtMs = millis();
     g.bleConnected = true;
     g.bleSecure = false;
@@ -265,6 +288,10 @@ void blePoll() {
     if (connHandle != 0xFFFF) server.disconnect(connHandle);
   }
   if (g.blePairUntilMs && !pairingOpen()) g.blePairUntilMs = 0;
+  if (g.bleHoldUntilMs && !holdActive()) {
+    g.bleHoldUntilMs = 0;
+    hk::copyStr(g.bleHeld, sizeof g.bleHeld, "-");
+  }
   if (releaseStale && bleReady()) {
     bool ok = true;
     if (kbHeld) { KbReport r = {}; if (send(inKb, &r, sizeof r)) kbHeld = false; else ok = false; }
@@ -281,6 +308,22 @@ void bleOpenPairing(uint32_t ms) {
   g.blePairUntilMs = millis() + ms;
   if (!g.blePairUntilMs) g.blePairUntilMs = 1;
   updateAdvertising();
+}
+
+void bleDisconnect(uint32_t holdMs) {
+  if (!g.bleOn) return;
+  g.bleHoldUntilMs = 0;
+  hk::copyStr(g.bleHeld, sizeof g.bleHeld, "-");
+  if (connHandle == 0xFFFF) return;
+  if (holdMs) {
+    heldOta = connOta;
+    heldHasId = g.bleSecure;  // an unauthenticated link has no identity yet
+    if (heldHasId) heldId = peerId;
+    hk::copyStr(g.bleHeld, sizeof g.bleHeld, heldHasId ? g.blePeer : connOta.toString().c_str());
+    g.bleHoldUntilMs = millis() + holdMs;
+    if (!g.bleHoldUntilMs) g.bleHoldUntilMs = 1;
+  }
+  server.disconnect(connHandle);
 }
 
 void bleForgetAll() {

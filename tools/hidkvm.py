@@ -9,6 +9,7 @@
   hidkvm.py scroll -3                    hidkvm.py drag 100 100 600 400
   hidkvm.py steps '[{"op":"key","keys":"cmd+space"},{"op":"type","text":"Terminal\\n"}]'
   hidkvm.py pause | resume | log | flashmode | reboot
+  hidkvm.py output ble | ble pair [--seconds 120] | ble disconnect [--hold 300] | ble forget
   hidkvm.py screen [--size 2560x1440] | shot out.bmp
   hidkvm.py show screenshot.png [--stay]   (target page; needs Pillow)
   hidkvm.py look --ssh alex@mac out.png [--show]   (screenshot via the board, see below)
@@ -167,8 +168,9 @@ def main():
     p.add_argument("image"); p.add_argument("--stay", action="store_true", help="don't switch the display to it")
     p = sub.add_parser("output", help="where reports go: usb, ble (Bluetooth) or both")
     p.add_argument("to", choices=("usb", "ble", "both"))
-    p = sub.add_parser("ble", help="Bluetooth: open the pairing window, or forget every bond")
-    p.add_argument("action", choices=("pair", "forget")); p.add_argument("--seconds", type=int, default=120)
+    p = sub.add_parser("ble", help="Bluetooth: open the pairing window, drop the connected host, or forget every bond")
+    p.add_argument("action", choices=("pair", "disconnect", "forget")); p.add_argument("--seconds", type=int, default=120)
+    p.add_argument("--hold", type=int, default=300, metavar="S", help="disconnect: keep that host out this long (0..3600)")
     p = sub.add_parser("look", help="screenshot the target with its own shortcut, fetch it over SSH, delete it there")
     p.add_argument("out"); p.add_argument("--ssh", required=True, metavar="USER@HOST", help="the target, over SSH")
     p.add_argument("--os", default="macos", choices=sorted(LOOK)); p.add_argument("--show", action="store_true",
@@ -189,7 +191,8 @@ def main():
     elif a.cmd == "output":
         code, r = call("POST", "/api/config", {"output": a.to})
     elif a.cmd == "ble":
-        body = {"pair": True, "seconds": a.seconds} if a.action == "pair" else {"forget": True}
+        body = {"pair": {"pair": True, "seconds": a.seconds}, "disconnect": {"disconnect": True, "hold_s": a.hold},
+                "forget": {"forget": True}}[a.action]
         code, r = call("POST", "/api/ble", body)
     elif a.cmd == "shot":
         code, b = call("GET", "/api/screen.bmp", raw=True)
